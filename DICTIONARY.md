@@ -1,0 +1,74 @@
+# 词库说明（DICTIONARY.md）
+
+FlexibleKeyboard 的**代码里不包含任何词条**。所有词条都在 `app/src/main/res/raw/` 下的独立数据文件中，
+APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只替换这些文件（或重跑生成脚本）即可，不需要改 Java 代码。
+
+## 1. 数据文件格式
+
+| 文件 | 格式（UTF-8，TAB 分列） | 当前规模 |
+| --- | --- | --- |
+| `zh_dict.gz` | `词<TAB>拼'音<TAB>频度`，多字词音节用 `'` 分隔，须与字数相等 | 126,273 行 / 约 1.07 MB |
+| `en_dict.gz` | `word<TAB>频度`，全小写 | 46,684 词 / 约 233 KB |
+| `next_suggest.gz` | `上文词<TAB>联想1|联想2|...` | 15 组 |
+| `files/user_dict.tsv.gz`（运行时生成） | 同 `zh_dict.gz`，用户导入的搜狗词库 | 视导入内容 |
+
+频度只用于同音/同前缀排序，量级 100~9500 即可；单字约 120~1000，词语约 300~9500。
+
+## 2. 内置词库来源
+
+由 `tools/build_dict.py` 从以下开源数据生成（原始文件在 `tools/dictsrc/`，不入包）：
+
+| 来源 | 用途 | 许可 |
+| --- | --- | --- |
+| [iDvel/rime-ice](https://github.com/iDvel/rime-ice) `cn_dicts/8105.dict.yaml` | 常用汉字（带字频） | GPL-3.0 |
+| 同上 `cn_dicts/41448.dict.yaml` | 生僻字补充 | GPL-3.0 |
+| 同上 `cn_dicts/base.dict.yaml` | 词语（按词频取前 80,000 条） | GPL-3.0 |
+| 同上 `cn_dicts/others.dict.yaml` | 口语/多音容错词（可按需并入） | GPL-3.0 |
+| [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_50k.txt` | 英文词频 | MIT |
+
+> 因为随包分发的是 GPL-3.0 词库，**对外发布 APK 时需同时提供源码或书面声明**（GPL-3.0 的传染性要求）。
+> 若需闭源商用，请把 `build_dict.py` 的来源换成 CC-BY / MIT / 自建词库后重新生成。
+
+重新生成：
+
+```powershell
+python tools\build_dict.py     # 生成 zh_dict.gz / en_dict.gz
+python tools\verify_dict.py    # 校验：bad=0 且探针词命中
+python tools\build_next.py     # 生成 next_suggest.gz
+```
+
+`tools/dictsrc/` 内文件从 jsDelivr 镜像下载（GitHub raw 直连在本机不可用）：
+
+```
+https://fastly.jsdelivr.net/gh/iDvel/rime-ice@main/cn_dicts/base.dict.yaml
+https://fastly.jsdelivr.net/gh/hermitdave/FrequencyWords@master/content/2018/en/en_50k.txt
+```
+
+## 3. 关于「搜狗词库」——能用的和不能用的
+
+**不能**：搜狗官方细胞词库 `.scel` 是专有二进制格式，官方未给出再分发授权，**不能内置进 APK 分发**。
+（`rime-ice` 里的 `double_pinyin_sogou.schema.yaml` 只是「搜狗双拼键位方案」，不是词库；
+`cn_dicts/tencent.dict.yaml` 是腾讯词向量、且不带拼音，无法直接使用。）
+
+**能**：本版已实现 `.scel` 导入 —— 你自己下载的搜狗词库可以合法地导入到手机本地使用：
+
+1. 打开 FlexibleKeyboard → 「词库」卡片 → **导入搜狗词库 (.scel)**
+2. 选择手机里的 `.scel` 文件（可先在 `pinyin.sogou.com/dict/` 下载任意细胞词库）
+3. 解析后写入应用私有目录 `files/user_dict.tsv.gz`，重启输入法后与新词条合并生效
+
+实现见 `ScelImporter.java`，格式依据（小端、UTF-16LE）：
+
+- `0x130` 词库名 / `0x338` 类型 / `0x540` 说明 / `0xD40` 示例（均为定长 UTF-16 区段）
+- `0x1540` 固定头 `0x9D010000`，其后为拼音表 `(index:u16, byteLen:u16, str)` 列表，至 `0x2628`
+- `0x2628` 起为词条表：`{ 同音词数:u16, 拼音字节数:u16, 拼音索引:u16×n, 词条×m }`，
+  单词条为 `{ 词长:u16, 词, 附加信息长度:u16, 附加信息 }`
+
+已验证：`tools/make_test_scel.py` 合成样本经 `tools/sceltest` 的 JVM 用例解析，词与拼音均正确还原。
+
+## 4. 相关文件
+
+- `tools/build_dict.py` 词库生成（中文/英文）
+- `tools/verify_dict.py` 词库校验
+- `tools/build_next.py` 联想词生成
+- `tools/make_test_scel.py` + `tools/sceltest/` .scel 解析用例
+- `tools/refactor_split.py`、`tools/split_classes.py`、`tools/fix_imports.py` 单文件拆分辅助脚本（一次性使用）

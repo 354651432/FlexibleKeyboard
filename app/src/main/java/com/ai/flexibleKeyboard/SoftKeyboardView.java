@@ -1,0 +1,485 @@
+package com.ai.flexibleKeyboard;
+
+import static com.ai.flexibleKeyboard.ImeTheme.*;
+
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.input.InputManager;
+import android.inputmethodservice.InputMethodService;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.UnderlineSpan;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.CursorAnchorInfo;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.PopupWindow;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.GZIPInputStream;
+
+/** 输入法各视图：光标候选窗、状态栏、展开候选面板、虚拟软键盘 */
+
+final class SoftKeyboardView extends View {
+
+    private final SogouImeService ime;
+
+    private int dp(float v) {
+        return ImeTheme.dp(getContext(), v);
+    }
+
+    private float sp(float v) {
+        return ImeTheme.sp(getContext(), v);
+    }
+
+    private static final int CODE_SHIFT = -1;
+    private static final int CODE_BACKSPACE = -2;
+    private static final int CODE_NUM_SWITCH = -3;
+    private static final int CODE_MODE_SWITCH = -4;
+    /** L 键右侧专用 ing 键 */
+    private static final int CODE_ING = -5;
+    private static final int CODE_SPACE = 32;
+    private static final int CODE_ENTER = 10;
+
+    private final List<KeyDef> mKeys = new ArrayList<>();
+    private KeyDef mActiveKey = null;
+    private final Handler mRepeatHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mBackspaceRepeater = new Runnable() {
+        @Override
+        public void run() {
+            if (mActiveKey != null && mActiveKey.code == CODE_BACKSPACE) {
+                ime.handleBackspace();
+                mRepeatHandler.postDelayed(this, 65);
+            }
+        }
+    };
+
+    private final Paint mBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mHintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private int mLastWidth = 0;
+
+    SoftKeyboardView(SogouImeService ime, Context context) {
+        super(context);
+        this.ime = ime;
+        mLabelPaint.setTextAlign(Paint.Align.CENTER);
+        mHintPaint.setTextAlign(Paint.Align.RIGHT);
+    }
+
+    private final class KeyDef {
+        final String label;
+        final String shuangpinHint;
+        final int code;
+        final boolean isFunc;
+        final boolean isPrimary;
+        final RectF rect = new RectF();
+
+        KeyDef(String label, String shuangpinHint, int code, boolean isFunc, boolean isPrimary) {
+            this.label = label;
+            this.shuangpinHint = shuangpinHint;
+            this.code = code;
+            this.isFunc = isFunc;
+            this.isPrimary = isPrimary;
+        }
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int w = MeasureSpec.getSize(widthMeasureSpec);
+        int h = dp(KEY_ROW_HEIGHT_DP * 4 + 22);
+        setMeasuredDimension(w, h);
+    }
+
+    private void buildLayout(int width) {
+        mKeys.clear();
+        int padX = dp(4);
+        int padTop = dp(6);
+        int gapX = dp(4);
+        int gapY = dp(5);
+        int rowH = dp(KEY_ROW_HEIGHT_DP);
+
+        if (ime.mKeyboardLayoutMode == 0) {
+            // Row 1: Q..P
+            String[] r1 = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
+            String[] h1 = {"iu", "ia/ua", "e", "uan/er", "ue", "uai/ing", "sh/u", "ch/i", "o/uo", "un"};
+            addUniformRow(r1, h1, 0, width, padX, padTop, gapX, rowH);
+
+            // Row 2: A..L + 专用 ing 键（两侧微缩）
+            String[] r2 = {"a", "s", "d", "f", "g", "h", "j", "k", "l"};
+            String[] h2 = {"a", "ong", "ang+", "en", "eng", "ang", "an", "ao", "ai"};
+            int inset2 = (width - padX * 2) / 24;
+            float y2 = padTop + rowH + gapY;
+            float kw2 = (width - padX * 2 - inset2 * 2 - (r2.length) * gapX) / (float) (r2.length + 1);
+            float x2 = padX + inset2;
+            for (int i = 0; i < r2.length; i++) {
+                KeyDef k = new KeyDef(r2[i], h2[i], r2[i].charAt(0), false, false);
+                k.rect.set(x2, y2, x2 + kw2, y2 + rowH);
+                mKeys.add(k);
+                x2 += kw2 + gapX;
+            }
+            KeyDef ingKey = new KeyDef("ing", "", CODE_ING, false, false);
+            ingKey.rect.set(x2, y2, x2 + kw2, y2 + rowH);
+            mKeys.add(ingKey);
+
+            // Row 3: Shift, Z..M, Backspace
+            float y3 = padTop + (rowH + gapY) * 2;
+            float unit3 = (width - padX * 2 - gapX * 8f) / 10f;
+            float x = padX;
+            KeyDef shiftKey = new KeyDef("⇧", "", CODE_SHIFT, true, false);
+            shiftKey.rect.set(x, y3, x + unit3 * 1.45f, y3 + rowH);
+            mKeys.add(shiftKey);
+            x += unit3 * 1.45f + gapX;
+
+            String[] r3 = {"z", "x", "c", "v", "b", "n", "m"};
+            String[] h3 = {"ei", "ie", "iao", "zh/ui", "ou", "in", "ian"};
+            for (int i = 0; i < r3.length; i++) {
+                KeyDef k = new KeyDef(r3[i], h3[i], r3[i].charAt(0), false, false);
+                k.rect.set(x, y3, x + unit3, y3 + rowH);
+                mKeys.add(k);
+                x += unit3 + gapX;
+            }
+            KeyDef bsKey = new KeyDef("⌫", "", CODE_BACKSPACE, true, false);
+            bsKey.rect.set(x, y3, width - padX, y3 + rowH);
+            mKeys.add(bsKey);
+
+            // Row 4: 123, 中/英, , , Space, ., Enter
+            float y4 = padTop + (rowH + gapY) * 3;
+            float usable4 = width - padX * 2 - gapX * 5f;
+            float[] w4 = {0.14f, 0.14f, 0.10f, 0.36f, 0.10f, 0.16f};
+            String[] l4 = {"123", "中/英", ",", "空格", ".", "回车"};
+            int[] c4 = {CODE_NUM_SWITCH, CODE_MODE_SWITCH, ',', CODE_SPACE, '.', CODE_ENTER};
+            boolean[] f4 = {true, true, false, false, false, true};
+            boolean[] p4 = {false, false, false, false, false, true};
+            float cx = padX;
+            for (int i = 0; i < l4.length; i++) {
+                float kw = usable4 * w4[i];
+                KeyDef k = new KeyDef(l4[i], "", c4[i], f4[i], p4[i]);
+                k.rect.set(cx, y4, cx + kw, y4 + rowH);
+                mKeys.add(k);
+                cx += kw + gapX;
+            }
+        } else {
+            // 数字符号面板
+            String[] s1 = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+            addCharRow(s1, 0, width, padX, padTop, gapX, rowH);
+
+            String[] s2 = {"-", "=", "/", ":", ";", "(", ")", "!", "?", "@"};
+            addCharRow(s2, 1, width, padX, padTop + rowH + gapY, gapX, rowH);
+
+            float y3 = padTop + (rowH + gapY) * 2;
+            String[] s3 = {"+", "*", "_", "\"", "'", "<", ">", "~", "\\"};
+            float unit3 = (width - padX * 2 - gapX * 9f) / 10.6f;
+            float x = padX;
+            for (String ch : s3) {
+                KeyDef k = new KeyDef(ch, "", ch.charAt(0), false, false);
+                k.rect.set(x, y3, x + unit3, y3 + rowH);
+                mKeys.add(k);
+                x += unit3 + gapX;
+            }
+            KeyDef bsKey = new KeyDef("⌫", "", CODE_BACKSPACE, true, false);
+            bsKey.rect.set(x, y3, width - padX, y3 + rowH);
+            mKeys.add(bsKey);
+
+            float y4 = padTop + (rowH + gapY) * 3;
+            float usable4 = width - padX * 2 - gapX * 4f;
+            float[] w4 = {0.16f, 0.14f, 0.40f, 0.14f, 0.16f};
+            String[] l4 = {"返回", "中/英", "空格", ".", "回车"};
+            int[] c4 = {CODE_NUM_SWITCH, CODE_MODE_SWITCH, CODE_SPACE, '.', CODE_ENTER};
+            boolean[] f4 = {true, true, false, false, true};
+            boolean[] p4 = {false, false, false, false, true};
+            float cx = padX;
+            for (int i = 0; i < l4.length; i++) {
+                float kw = usable4 * w4[i];
+                KeyDef k = new KeyDef(l4[i], "", c4[i], f4[i], p4[i]);
+                k.rect.set(cx, y4, cx + kw, y4 + rowH);
+                mKeys.add(k);
+                cx += kw + gapX;
+            }
+        }
+    }
+
+    private void addUniformRow(String[] labels, String[] hints, int rowIdx,
+                               int areaWidth, int startX, float topY, int gapX, int rowH) {
+        float kw = (areaWidth - (labels.length - 1) * gapX) / (float) labels.length;
+        if (rowIdx == 0) {
+            kw = (areaWidth - startX * 2 - (labels.length - 1) * gapX) / (float) labels.length;
+        }
+        float x = startX;
+        for (int i = 0; i < labels.length; i++) {
+            KeyDef k = new KeyDef(labels[i], hints[i], labels[i].charAt(0), false, false);
+            k.rect.set(x, topY, x + kw, topY + rowH);
+            mKeys.add(k);
+            x += kw + gapX;
+        }
+    }
+
+    private void addCharRow(String[] chars, int rowIdx, int width, int padX, float topY, int gapX, int rowH) {
+        float kw = (width - padX * 2 - (chars.length - 1) * gapX) / (float) chars.length;
+        float x = padX;
+        for (String ch : chars) {
+            KeyDef k = new KeyDef(ch, "", ch.charAt(0), false, false);
+            k.rect.set(x, topY, x + kw, topY + rowH);
+            mKeys.add(k);
+            x += kw + gapX;
+        }
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        int w = getWidth();
+        if (w <= 0) return;
+        if (w != mLastWidth || mKeys.isEmpty()) {
+            mLastWidth = w;
+            buildLayout(w);
+        }
+
+        float radius = dp(6);
+        mShadowPaint.setColor(COLOR_KEY_SHADOW);
+        mHintPaint.setColor(0xFF7C8B9E);
+        mHintPaint.setTextSize(sp(9.5f));
+
+        for (KeyDef k : mKeys) {
+            boolean pressed = (k == mActiveKey);
+            RectF shadowRect = new RectF(k.rect.left, k.rect.top + dp(1.5f),
+                    k.rect.right, k.rect.bottom + dp(1.5f));
+            canvas.drawRoundRect(shadowRect, radius, radius, mShadowPaint);
+
+            int bg;
+            if (pressed) {
+                bg = COLOR_KEY_PRESSED;
+            } else if (k.isPrimary) {
+                bg = COLOR_ACCENT_BLUE;
+            } else if (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+                bg = COLOR_ACCENT_BLUE;
+            } else if (k.isFunc) {
+                bg = COLOR_KEY_FUNC_BG;
+            } else {
+                bg = COLOR_KEY_BG;
+            }
+            mBgPaint.setColor(bg);
+            canvas.drawRoundRect(k.rect, radius, radius, mBgPaint);
+
+            // 绘制主标签
+            String text = resolveDisplayLabel(k);
+            boolean lightText = k.isPrimary || (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+            mLabelPaint.setColor(lightText ? Color.WHITE : COLOR_TEXT_DARK);
+            mLabelPaint.setTextSize(k.label.length() > 1 ? sp(13.5f) : sp(19f));
+            mLabelPaint.setTypeface((k.isPrimary || k.code == CODE_SPACE)
+                    ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            Paint.FontMetrics fm = mLabelPaint.getFontMetrics();
+            float cy = k.rect.centerY() - (fm.ascent + fm.descent) / 2f;
+            canvas.drawText(text, k.rect.centerX(), cy, mLabelPaint);
+
+            // 中文双拼模式下显示小巧的微软双拼韵母提示
+            if (ime.mIsChineseMode && !k.shuangpinHint.isEmpty()) {
+                canvas.drawText(k.shuangpinHint, k.rect.right - dp(3), k.rect.top + dp(11), mHintPaint);
+            }
+        }
+    }
+
+    private String resolveDisplayLabel(KeyDef k) {
+        if (k.code == CODE_SPACE) {
+            return ime.mIsChineseMode ? "微软双拼 (空格)" : "English (Space)";
+        }
+        if (k.code == CODE_MODE_SWITCH) {
+            return ime.mIsChineseMode ? "中/英" : "英/中";
+        }
+        if (k.code == CODE_ENTER) {
+            return ime.mComposing.length() > 0 ? "上屏" : "回车";
+        }
+        if (k.code == CODE_SHIFT) {
+            return ime.mSoftShiftState == SogouImeService.SHIFT_LOCK ? "⇪" : "⇧";
+        }
+        if (k.code >= 'a' && k.code <= 'z') {
+            if (!ime.mIsChineseMode && ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+                return k.label.toUpperCase(Locale.ROOT);
+            }
+            return ime.mIsChineseMode ? k.label.toUpperCase(Locale.ROOT) : k.label;
+        }
+        return k.label;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        float x = event.getX();
+        float y = event.getY();
+
+        if (action == MotionEvent.ACTION_DOWN) {
+            mActiveKey = findKey(x, y);
+            if (mActiveKey != null && mActiveKey.code == CODE_BACKSPACE) {
+                mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+                mRepeatHandler.postDelayed(mBackspaceRepeater, 380);
+            }
+            invalidate();
+            return true;
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            KeyDef hit = findKey(x, y);
+            if (hit != mActiveKey) {
+                mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+                mActiveKey = hit;
+                invalidate();
+            }
+            return true;
+        } else if (action == MotionEvent.ACTION_UP) {
+            mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+            KeyDef target = findKey(x, y);
+            mActiveKey = null;
+            invalidate();
+            if (target != null) {
+                dispatchSoftKey(target);
+            }
+            return true;
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+            mActiveKey = null;
+            invalidate();
+            return true;
+        }
+        return super.onTouchEvent(event);
+    }
+
+    private KeyDef findKey(float x, float y) {
+        for (KeyDef k : mKeys) {
+            if (k.rect.contains(x, y)) {
+                return k;
+            }
+        }
+        return null;
+    }
+
+    private void dispatchSoftKey(KeyDef k) {
+        switch (k.code) {
+            case CODE_SHIFT:
+                ime.mSoftShiftState = (ime.mSoftShiftState + 1) % 3;
+                invalidate();
+                break;
+            case CODE_BACKSPACE:
+                ime.handleBackspace();
+                break;
+            case CODE_NUM_SWITCH:
+                ime.mKeyboardLayoutMode = (ime.mKeyboardLayoutMode == 0) ? 1 : 0;
+                mKeys.clear();
+                invalidate();
+                break;
+            case CODE_MODE_SWITCH:
+                ime.toggleChineseEnglishMode();
+                break;
+            case CODE_ING:
+                ime.handleIngKey();
+                break;
+            case CODE_SPACE:
+                // 若虚拟键盘激活了 Shift 再点空格，也支持 Shift+Space 切换中英
+                if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+                    ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                    ime.handleModeToggleFromShortcut();
+                } else {
+                    ime.handleSpaceKey();
+                }
+                break;
+            case CODE_ENTER:
+                if (ime.mComposing.length() > 0) {
+                    ime.commitRawComposingDirectly();
+                } else {
+                    if (!ime.sendDefaultEditorAction(true)) {
+                        ime.sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+                    }
+                }
+                break;
+            default:
+                char ch = (char) k.code;
+                if (ch >= 'a' && ch <= 'z') {
+                    if (ime.mIsChineseMode) {
+                        if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF && ime.mComposing.length() == 0) {
+                            ime.commitTextDirect(String.valueOf(Character.toUpperCase(ch)));
+                            if (ime.mSoftShiftState == SogouImeService.SHIFT_ONCE) {
+                                ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                                invalidate();
+                            }
+                        } else {
+                            ime.appendComposingChar(ch);
+                        }
+                    } else {
+                        boolean upper = (ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+                        ime.appendComposingChar(upper ? Character.toUpperCase(ch) : ch);
+                        if (ime.mSoftShiftState == SogouImeService.SHIFT_ONCE) {
+                            ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                            invalidate();
+                        }
+                    }
+                } else if (Character.isDigit(ch)) {
+                    if (ime.mComposing.length() > 0 && ch >= '1' && ch <= '9') {
+                        int idx = (ch - '1');
+                        if (idx < ime.mCurrentPageCandidates.size()) {
+                            ime.selectCandidate(ime.mCurrentPageCandidates.get(idx));
+                        } else if (!ime.mCurrentPageCandidates.isEmpty()) {
+                            ime.selectCandidate(ime.mCurrentPageCandidates.get(0));
+                            ime.commitCharWithSmartState(ch);
+                        }
+                    } else {
+                        ime.commitCharWithSmartState(ch);
+                    }
+                } else if (ime.mComposing.length() > 0 && ch == '-') {
+                    ime.prevPage();
+                } else if (ime.mComposing.length() > 0 && ch == '=') {
+                    ime.nextPage();
+                } else {
+                    ime.handleSymbolInput(ch);
+                }
+                break;
+        }
+    }
+}

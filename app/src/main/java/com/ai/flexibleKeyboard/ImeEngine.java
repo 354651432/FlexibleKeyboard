@@ -1,0 +1,889 @@
+package com.ai.flexibleKeyboard;
+
+import android.content.Context;
+import android.text.TextUtils;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.GZIPInputStream;
+
+final class ImeEngine {
+
+    private static final int FORMAT_BUFFER = 1 << 16;
+
+    private boolean mLoaded = false;
+    /** 用于读取 res/raw 下的词库数据文件（代码内不内嵌任何词条） */
+    private Context mAppContext = null;
+
+    void attach(Context context) {
+        mAppContext = context.getApplicationContext();
+    }
+
+    /** 所有合法标准全拼集合 */
+    private final Set<String> mValidPinyins = new HashSet<>();
+    /** 全拼 -> 汉字列表（按词频降序） */
+    private final Map<String, List<CharEntry>> mPinyinChars = new HashMap<>();
+    /** 完整拼音串（如 "jin'tian"） -> 词条/句子列表 */
+    private final Map<String, List<WordEntry>> mPinyinWords = new HashMap<>();
+    /** 首音节 -> 词条列表（用于尾部奇数半音节简拼提示，如输入 jnt 时提示 今天） */
+    private final Map<String, List<WordEntry>> mFirstSyllableWords = new HashMap<>();
+    /** 上文词 -> 联想下一词/句列表 */
+    private final Map<String, List<String>> mNextSuggestions = new HashMap<>();
+    /** 用户自造词/调频记忆：双拼串 -> (词 -> 额外加权) */
+    private final LinkedHashMap<String, LinkedHashMap<String, Integer>> mUserLearned =
+            new LinkedHashMap<>(64, 0.75f, true);
+
+    /** 英文词库（统一小写） */
+    private final List<EnEntry> mEnWords = new ArrayList<>();
+    private final Map<String, EnEntry> mEnLookup = new HashMap<>();
+
+    /** 微软双拼韵母键 -> 候选韵母数组 */
+    private static final Map<Character, String[]> MS_FINALS = new HashMap<>();
+    static {
+        MS_FINALS.put('a', new String[]{"a"});
+        MS_FINALS.put('b', new String[]{"ou"});
+        MS_FINALS.put('c', new String[]{"iao"});
+        MS_FINALS.put('d', new String[]{"iang", "uang"});
+        MS_FINALS.put('e', new String[]{"e"});
+        MS_FINALS.put('f', new String[]{"en"});
+        MS_FINALS.put('g', new String[]{"eng"});
+        MS_FINALS.put('h', new String[]{"ang"});
+        MS_FINALS.put('i', new String[]{"i"});
+        MS_FINALS.put('j', new String[]{"an"});
+        MS_FINALS.put('k', new String[]{"ao"});
+        MS_FINALS.put('l', new String[]{"ai"});
+        MS_FINALS.put('m', new String[]{"ian"});
+        MS_FINALS.put('n', new String[]{"in"});
+        MS_FINALS.put('o', new String[]{"o", "uo"});
+        MS_FINALS.put('p', new String[]{"un"});
+        MS_FINALS.put('q', new String[]{"iu"});
+        MS_FINALS.put('r', new String[]{"uan", "er"});
+        MS_FINALS.put('s', new String[]{"ong", "iong"});
+        MS_FINALS.put('t', new String[]{"ue", "ve"});
+        MS_FINALS.put('u', new String[]{"u"});
+        MS_FINALS.put('v', new String[]{"ui", "v"});
+        MS_FINALS.put('w', new String[]{"ia", "ua"});
+        MS_FINALS.put('x', new String[]{"ie"});
+        MS_FINALS.put('y', new String[]{"uai", "ing"});
+        MS_FINALS.put(';', new String[]{"ing"});
+        MS_FINALS.put('z', new String[]{"ei"});
+    }
+
+    synchronized void ensureLoaded() {
+        if (mLoaded) {
+            return;
+        }
+        loadZhDictFile();
+        loadUserDictFile();
+        loadEnDictFile();
+        loadNextSuggestionsFile();
+        sortDictionaries();
+        mLoaded = true;
+    }
+
+    private void sortDictionaries() {
+        Comparator<CharEntry> charCmp = (a, b) -> Integer.compare(b.freq, a.freq);
+        for (List<CharEntry> list : mPinyinChars.values()) {
+            Collections.sort(list, charCmp);
+        }
+        Comparator<WordEntry> wordCmp = (a, b) -> Integer.compare(b.freq, a.freq);
+        for (List<WordEntry> list : mPinyinWords.values()) {
+            Collections.sort(list, wordCmp);
+        }
+        for (List<WordEntry> list : mFirstSyllableWords.values()) {
+            Collections.sort(list, wordCmp);
+        }
+        Collections.sort(mEnWords, (a, b) -> Integer.compare(b.freq, a.freq));
+    }
+
+    boolean canAppendSemicolonShuangpin(String currentComposing) {
+        if (currentComposing.length() % 2 != 1) {
+            return false;
+        }
+        char initial = Character.toLowerCase(currentComposing.charAt(currentComposing.length() - 1));
+        return !decodePair(initial, ';').isEmpty();
+    }
+
+    /**
+     * 将微软双拼双字符（声母键 + 韵母键）解码为合法全拼列表
+     */
+    List<String> decodePair(char c1, char c2) {
+        c1 = Character.toLowerCase(c1);
+        c2 = Character.toLowerCase(c2);
+        List<String> out = new ArrayList<>(2);
+
+        // 1. 微软双拼零声母规则：o + 韵母键
+        if (c1 == 'o') {
+            String[] finals = MS_FINALS.get(c2);
+            if (finals != null) {
+                for (String f : finals) {
+                    if (mValidPinyins.contains(f)) {
+                        out.add(f);
+                    }
+                }
+            }
+            if (c2 == 'u' && mValidPinyins.contains("ou") && !out.contains("ou")) {
+                out.add("ou");
+            }
+            return out;
+        }
+
+        // 兼容自然零声母双拼输入：aa->a, ee->e, ai->ai, an->an, ao->ao, ei->ei, en->en, er->er
+        if (c1 == 'a' || c1 == 'e') {
+            String direct = "" + c1 + c2;
+            if (c1 == c2) {
+                String single = String.valueOf(c1);
+                if (mValidPinyins.contains(single)) {
+                    out.add(single);
+                }
+            } else if (mValidPinyins.contains(direct)) {
+                out.add(direct);
+            }
+            if (c1 == 'a' && c2 == 'h' && mValidPinyins.contains("ang")) {
+                out.add("ang");
+            }
+            if (c1 == 'e' && c2 == 'g' && mValidPinyins.contains("eng")) {
+                out.add("eng");
+            }
+            return out;
+        }
+
+        // 2. 普通声母 + 韵母
+        String initial;
+        if (c1 == 'v') {
+            initial = "zh";
+        } else if (c1 == 'i') {
+            initial = "ch";
+        } else if (c1 == 'u') {
+            initial = "sh";
+        } else if (c1 >= 'a' && c1 <= 'z') {
+            initial = String.valueOf(c1);
+        } else {
+            return out;
+        }
+
+        String[] finals = MS_FINALS.get(c2);
+        if (finals == null) {
+            return out;
+        }
+        for (String f : finals) {
+            String py = initial + f;
+            if (mValidPinyins.contains(py)) {
+                out.add(py);
+            } else if (f.equals("ve") && mValidPinyins.contains(initial + "ue")) {
+                // 兼容 j/q/x/y/n/l + t -> jue/que/xue/yue/nue/lue
+                out.add(initial + "ue");
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 根据尾部的单个声母键，返回所有以该双拼声母开头的全拼提示（用于奇数长度提示词）
+     */
+    List<String> initialsForKey(char key) {
+        key = Character.toLowerCase(key);
+        if (key == 'v') return Collections.singletonList("zh");
+        if (key == 'i') return Collections.singletonList("ch");
+        if (key == 'u') return Collections.singletonList("sh");
+        if (key == 'o') return Arrays.asList("a", "e", "o");
+        if (key >= 'a' && key <= 'z') return Collections.singletonList(String.valueOf(key));
+        return Collections.emptyList();
+    }
+
+    /**
+     * 格式化双拼解码后的可读拼音提示（显示在候选栏上方，如 "ni'hao'..."）
+     */
+    String formatPinyinPreview(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        int len = raw.length();
+        int pairs = len / 2;
+        for (int i = 0; i < pairs; i++) {
+            if (i > 0) sb.append('\'');
+            char a = raw.charAt(i * 2);
+            char b = raw.charAt(i * 2 + 1);
+            List<String> pyList = decodePair(a, b);
+            if (!pyList.isEmpty()) {
+                sb.append(pyList.get(0));
+            } else {
+                sb.append(a).append(b);
+            }
+        }
+        if (len % 2 == 1) {
+            if (pairs > 0) sb.append('\'');
+            char last = raw.charAt(len - 1);
+            List<String> inits = initialsForKey(last);
+            sb.append(inits.isEmpty() ? String.valueOf(last) : inits.get(0));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 微软双拼核心查询：整句 Viterbi 解码 + 用户记忆 + 词组 + 奇数位简拼提示 + 单字
+     */
+    List<Candidate> queryChineseShuangpin(String raw) {
+        ensureLoaded();
+        String code = raw.toLowerCase(Locale.ROOT);
+        int len = code.length();
+        int pairs = len / 2;
+        boolean hasTrailingOdd = (len % 2 == 1);
+
+        List<Candidate> results = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        if (pairs == 0 && hasTrailingOdd) {
+            // 仅输入了 1 个声母键：给出该声母下最高频的常用字/双字词提示
+            List<String> inits = initialsForKey(code.charAt(0));
+            List<Candidate> singleHint = new ArrayList<>();
+            for (String init : inits) {
+                for (Map.Entry<String, List<CharEntry>> e : mPinyinChars.entrySet()) {
+                    if (matchesInitial(e.getKey(), init) && !e.getValue().isEmpty()) {
+                        CharEntry top = e.getValue().get(0);
+                        singleHint.add(new Candidate(top.ch, 1, top.freq, false));
+                    }
+                }
+            }
+            Collections.sort(singleHint, (a, b) -> Integer.compare(b.score, a.score));
+            for (int i = 0; i < Math.min(20, singleHint.size()); i++) {
+                Candidate c = singleHint.get(i);
+                if (seen.add(c.text)) results.add(c);
+            }
+            return results;
+        }
+
+        // 为每个双字符位置解码候选拼音
+        List<List<String>> posPinyins = new ArrayList<>(pairs);
+        for (int i = 0; i < pairs; i++) {
+            List<String> pys = decodePair(code.charAt(i * 2), code.charAt(i * 2 + 1));
+            posPinyins.add(pys);
+        }
+
+        // 0. 用户已记忆的自造词/短语优先置顶
+        LinkedHashMap<String, Integer> learnedMap = mUserLearned.get(code);
+        if (learnedMap != null) {
+            List<Map.Entry<String, Integer>> learnedList = new ArrayList<>(learnedMap.entrySet());
+            Collections.sort(learnedList, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
+            for (Map.Entry<String, Integer> e : learnedList) {
+                if (seen.add(e.getKey())) {
+                    results.add(new Candidate(e.getKey(), pairs * 2, 1000000 + e.getValue(), true));
+                }
+            }
+        }
+
+        // 1. 尾部存在奇数声母键时，增加 "已有音节 + 尾部声母" 的词组/句子补全提示
+        if (hasTrailingOdd) {
+            char oddChar = code.charAt(len - 1);
+            List<String> oddInits = initialsForKey(oddChar);
+            if (pairs == 1 && !posPinyins.get(0).isEmpty()) {
+                for (String firstPy : posPinyins.get(0)) {
+                    List<WordEntry> wList = mFirstSyllableWords.get(firstPy);
+                    if (wList != null) {
+                        for (WordEntry w : wList) {
+                            String[] parts = w.pinyinJoined.split("'");
+                            if (parts.length == 2 && matchesAnyInitial(parts[1], oddInits)) {
+                                if (seen.add(w.word)) {
+                                    results.add(new Candidate(w.word, len, w.freq + 5000, true));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 全长词库精确匹配（支持超长常用整句）
+        if (pairs >= 2) {
+            List<String> fullKeys = expandPinyinKeys(posPinyins, 0, pairs);
+            for (String key : fullKeys) {
+                List<WordEntry> wList = mPinyinWords.get(key);
+                if (wList != null) {
+                    for (WordEntry w : wList) {
+                        if (seen.add(w.word)) {
+                            results.add(new Candidate(w.word, pairs * 2, w.freq + 20000, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Viterbi 动态规划整句拼装（2个音节及以上时自动组合最优整句）
+        if (pairs >= 2) {
+            List<Candidate> sentences = runViterbiSentence(posPinyins, pairs);
+            for (Candidate s : sentences) {
+                if (seen.add(s.text)) {
+                    results.add(s);
+                }
+            }
+        }
+
+        // 4. 从第0音节开始的前缀多字词（按音节长度由长到短排列，选词后自动保留剩余编码）
+        for (int subLen = Math.min(pairs, 4); subLen >= 2; subLen--) {
+            List<String> subKeys = expandPinyinKeys(posPinyins, 0, subLen);
+            List<Candidate> subCands = new ArrayList<>();
+            for (String key : subKeys) {
+                List<WordEntry> wList = mPinyinWords.get(key);
+                if (wList != null) {
+                    for (WordEntry w : wList) {
+                        subCands.add(new Candidate(w.word, subLen * 2, w.freq + subLen * 1500, true));
+                    }
+                }
+            }
+            Collections.sort(subCands, (a, b) -> Integer.compare(b.score, a.score));
+            for (Candidate c : subCands) {
+                if (seen.add(c.text)) {
+                    results.add(c);
+                }
+            }
+        }
+
+        // 5. 第0音节的单字候选
+        if (!posPinyins.get(0).isEmpty()) {
+            List<CharEntry> chars = new ArrayList<>();
+            for (String py : posPinyins.get(0)) {
+                List<CharEntry> list = mPinyinChars.get(py);
+                if (list != null) {
+                    chars.addAll(list);
+                }
+            }
+            Collections.sort(chars, (a, b) -> Integer.compare(b.freq, a.freq));
+            for (CharEntry ce : chars) {
+                if (seen.add(ce.ch)) {
+                    results.add(new Candidate(ce.ch, 2, ce.freq, false));
+                }
+            }
+        }
+
+        return results;
+    }
+
+    /**
+     * Viterbi 束搜索（Beam Search）整句解码：在各音节切分点上连接词语与高频单字，
+     * 输出评分最高的前 3 条完整句子候选。
+     */
+    private List<Candidate> runViterbiSentence(List<List<String>> posPinyins, int pairs) {
+        final int beamSize = 6;
+        List<List<SentenceNode>> dp = new ArrayList<>(pairs + 1);
+        for (int i = 0; i <= pairs; i++) {
+            dp.add(new ArrayList<>());
+        }
+        dp.get(0).add(new SentenceNode("", 0));
+
+        for (int i = 0; i < pairs; i++) {
+            List<SentenceNode> curStates = dp.get(i);
+            if (curStates.isEmpty()) {
+                continue;
+            }
+            // 尝试从位置 i 跨 1..4 个音节的词/字
+            int maxSpan = Math.min(4, pairs - i);
+            for (int span = maxSpan; span >= 1; span--) {
+                List<String> keys = expandPinyinKeys(posPinyins, i, i + span);
+                if (span >= 2) {
+                    for (String key : keys) {
+                        List<WordEntry> wList = mPinyinWords.get(key);
+                        if (wList != null) {
+                            int limit = Math.min(3, wList.size());
+                            for (int k = 0; k < limit; k++) {
+                                WordEntry w = wList.get(k);
+                                // 多字词显著加权，使整句优先使用词语而非零散单字
+                                double stepScore = Math.log(w.freq + 10.0) + span * 6.5;
+                                for (SentenceNode prev : curStates) {
+                                    dp.get(i + span).add(new SentenceNode(
+                                            prev.text + w.word, prev.score + stepScore));
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (String py : keys) {
+                        List<CharEntry> cList = mPinyinChars.get(py);
+                        if (cList != null) {
+                            int limit = Math.min(3, cList.size());
+                            for (int k = 0; k < limit; k++) {
+                                CharEntry ce = cList.get(k);
+                                double stepScore = Math.log(ce.freq + 2.0) + 1.0;
+                                for (SentenceNode prev : curStates) {
+                                    dp.get(i + 1).add(new SentenceNode(
+                                            prev.text + ce.ch, prev.score + stepScore));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 对后续各层剪枝保留 Beam
+            for (int j = i + 1; j <= Math.min(pairs, i + 4); j++) {
+                pruneBeam(dp.get(j), beamSize);
+            }
+        }
+
+        List<SentenceNode> finals = dp.get(pairs);
+        pruneBeam(finals, 3);
+        List<Candidate> out = new ArrayList<>();
+        for (SentenceNode node : finals) {
+            out.add(new Candidate(node.text, pairs * 2, (int) (node.score * 100) + 15000, true));
+        }
+        return out;
+    }
+
+    private void pruneBeam(List<SentenceNode> list, int limit) {
+        if (list.size() <= 1) {
+            return;
+        }
+        Collections.sort(list, (a, b) -> Double.compare(b.score, a.score));
+        List<SentenceNode> dedup = new ArrayList<>(limit);
+        Set<String> seen = new HashSet<>();
+        for (SentenceNode n : list) {
+            if (seen.add(n.text)) {
+                dedup.add(n);
+                if (dedup.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        list.clear();
+        list.addAll(dedup);
+    }
+
+    static final class SentenceNode {
+        final String text;
+        final double score;
+
+        SentenceNode(String text, double score) {
+            this.text = text;
+            this.score = score;
+        }
+    }
+
+    private List<String> expandPinyinKeys(List<List<String>> posPinyins, int start, int end) {
+        List<String> keys = new ArrayList<>();
+        keys.add("");
+        for (int i = start; i < end; i++) {
+            List<String> pys = posPinyins.get(i);
+            if (pys.isEmpty()) {
+                return Collections.emptyList();
+            }
+            List<String> next = new ArrayList<>(keys.size() * pys.size());
+            for (String prefix : keys) {
+                for (String py : pys) {
+                    next.add(prefix.isEmpty() ? py : (prefix + "'" + py));
+                }
+            }
+            keys = next;
+            if (keys.size() > 16) {
+                keys = keys.subList(0, 16);
+            }
+        }
+        return keys;
+    }
+
+    private boolean matchesAnyInitial(String syllable, List<String> inits) {
+        for (String init : inits) {
+            if (matchesInitial(syllable, init)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesInitial(String syllable, String init) {
+        if (init.equals("zh") || init.equals("ch") || init.equals("sh")) {
+            return syllable.startsWith(init);
+        }
+        if (init.equals("z") || init.equals("c") || init.equals("s")) {
+            return syllable.startsWith(init) && !syllable.startsWith(init + "h");
+        }
+        return syllable.startsWith(init);
+    }
+
+    List<Candidate> queryNextChineseSuggestions(String lastWord) {
+        ensureLoaded();
+        List<Candidate> out = new ArrayList<>();
+        List<String> list = mNextSuggestions.get(lastWord);
+        if (list == null && lastWord.length() > 1) {
+            list = mNextSuggestions.get(lastWord.substring(lastWord.length() - 1));
+        }
+        if (list != null) {
+            int rank = 100;
+            for (String w : list) {
+                out.add(new Candidate(w, 0, rank--, true));
+            }
+        }
+        return out;
+    }
+
+    void learnChinesePhrase(String shuangpinCode, String text) {
+        if (shuangpinCode == null || shuangpinCode.length() < 2 || text == null || text.isEmpty()) {
+            return;
+        }
+        LinkedHashMap<String, Integer> map = mUserLearned.get(shuangpinCode);
+        if (map == null) {
+            map = new LinkedHashMap<>();
+            mUserLearned.put(shuangpinCode, map);
+        }
+        int prev = map.containsKey(text) ? map.get(text) : 0;
+        map.put(text, prev + 10);
+        while (mUserLearned.size() > 120) {
+            String oldestKey = mUserLearned.keySet().iterator().next();
+            mUserLearned.remove(oldestKey);
+        }
+    }
+
+    String exportUserWords() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, LinkedHashMap<String, Integer>> entry : mUserLearned.entrySet()) {
+            for (Map.Entry<String, Integer> w : entry.getValue().entrySet()) {
+                if (sb.length() > 0) sb.append(';');
+                sb.append(entry.getKey()).append(':').append(w.getKey()).append(':').append(w.getValue());
+            }
+        }
+        return sb.toString();
+    }
+
+    void loadUserWords(String serialized) {
+        if (serialized == null || serialized.isEmpty()) {
+            return;
+        }
+        String[] items = serialized.split(";");
+        for (String item : items) {
+            String[] parts = item.split(":");
+            if (parts.length == 3) {
+                try {
+                    String code = parts[0];
+                    String text = parts[1];
+                    int score = Integer.parseInt(parts[2]);
+                    LinkedHashMap<String, Integer> map = mUserLearned.get(code);
+                    if (map == null) {
+                        map = new LinkedHashMap<>();
+                        mUserLearned.put(code, map);
+                    }
+                    map.put(text, score);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * 英文提示词查询：统一返回小写提示词，优先精确匹配，其次高频前缀，再其次轻量容错匹配
+     */
+    List<Candidate> queryEnglish(String raw) {
+        ensureLoaded();
+        String q = raw.toLowerCase(Locale.ROOT);
+        List<Candidate> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        EnEntry exact = mEnLookup.get(q);
+        if (exact != null) {
+            seen.add(exact.word);
+            out.add(new Candidate(exact.word, raw.length(), exact.freq + 500000, false));
+        }
+
+        // 前缀匹配：未命中精确词时，将最高频补全词置为第 1 默认候选，方便直接按 Tab 补全
+        for (EnEntry e : mEnWords) {
+            if (e.word.startsWith(q) && seen.add(e.word)) {
+                out.add(new Candidate(e.word, raw.length(), e.freq, false));
+                if (out.size() >= 36) {
+                    break;
+                }
+            }
+        }
+
+        // 若前缀命中过少，补充轻量拼写容错（编辑距离 <= 1）
+        if (out.size() < 6 && q.length() >= 3) {
+            for (EnEntry e : mEnWords) {
+                if (Math.abs(e.word.length() - q.length()) <= 1
+                        && e.word.charAt(0) == q.charAt(0)
+                        && editDistanceAtMostOne(q, e.word)
+                        && seen.add(e.word)) {
+                    out.add(new Candidate(e.word, raw.length(), e.freq / 2, false));
+                    if (out.size() >= 18) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 保留用户输入的小写原词以便通过数字键选中（若无任何联想词则自然位于第 1 位）
+        if (seen.add(q)) {
+            int insertPos = Math.min(out.size(), 4);
+            out.add(insertPos, new Candidate(q, raw.length(), 100, false));
+        }
+        return out;
+    }
+
+    void learnEnglishWord(String wordLower) {
+        if (wordLower == null || wordLower.length() < 2) {
+            return;
+        }
+        EnEntry e = mEnLookup.get(wordLower);
+        if (e != null) {
+            e.freq += 100;
+        } else if (wordLower.matches("[a-z']+")) {
+            EnEntry added = new EnEntry(wordLower, 600);
+            mEnWords.add(added);
+            mEnLookup.put(wordLower, added);
+        }
+    }
+
+    private boolean editDistanceAtMostOne(String a, String b) {
+        int la = a.length();
+        int lb = b.length();
+        if (Math.abs(la - lb) > 1) return false;
+        if (la == lb) {
+            int diff = 0;
+            for (int i = 0; i < la; i++) {
+                if (a.charAt(i) != b.charAt(i) && ++diff > 1) return false;
+            }
+            return diff == 1;
+        }
+        String s = la < lb ? a : b;
+        String l = la < lb ? b : a;
+        int i = 0, j = 0, diffs = 0;
+        while (i < s.length() && j < l.length()) {
+            if (s.charAt(i) != l.charAt(j)) {
+                if (++diffs > 1) return false;
+                j++;
+            } else {
+                i++;
+                j++;
+            }
+        }
+        return true;
+    }
+
+    // =====================================================================
+    // 词库加载：全部来自 res/raw 下的独立数据文件，代码内不含任何词条
+    //   zh_dict.gz        词<TAB>拼'音<TAB>频度        （单字与词语）
+    //   en_dict.gz        word<TAB>频度
+    //   next_suggest.gz   上文词<TAB>联想词1|联想词2|...
+    // 数据来源见工程根目录 DICTIONARY.md（rime-ice / FrequencyWords）
+    // =====================================================================
+
+    private InputStream openRawGz(String resName) {
+        if (mAppContext == null) {
+            return null;
+        }
+        try {
+            int id = mAppContext.getResources()
+                    .getIdentifier(resName, "raw", mAppContext.getPackageName());
+            if (id == 0) {
+                return null;
+            }
+            return new GZIPInputStream(new BufferedInputStream(
+                    mAppContext.getResources().openRawResource(id), FORMAT_BUFFER), FORMAT_BUFFER);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private BufferedReader openRawReader(String resName) {
+        InputStream is = openRawGz(resName);
+        if (is == null) {
+            return null;
+        }
+        try {
+            return new BufferedReader(new InputStreamReader(is, "UTF-8"), FORMAT_BUFFER);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void loadZhDictFile() {
+        BufferedReader br = openRawReader("zh_dict");
+        if (br == null) {
+            return;
+        }
+        try {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int t1 = line.indexOf('\t');
+                if (t1 <= 0) {
+                    continue;
+                }
+                int t2 = line.indexOf('\t', t1 + 1);
+                if (t2 < 0) {
+                    continue;
+                }
+                int freq;
+                try {
+                    freq = Integer.parseInt(line.substring(t2 + 1).trim());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                addDictEntry(line.substring(0, t1), line.substring(t1 + 1, t2), freq);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(br);
+        }
+    }
+
+    private void addDictEntry(String word, String pinyinJoined, int freq) {
+        if (word.isEmpty() || pinyinJoined.isEmpty()) {
+            return;
+        }
+        String[] syllables = pinyinJoined.split("'");
+        if (syllables.length != word.length()) {
+            return;
+        }
+        for (String s : syllables) {
+            if (!s.isEmpty()) {
+                mValidPinyins.add(s);
+            }
+        }
+        if (word.length() == 1) {
+            List<CharEntry> list = mPinyinChars.get(pinyinJoined);
+            if (list == null) {
+                list = new ArrayList<>(8);
+                mPinyinChars.put(pinyinJoined, list);
+            }
+            for (CharEntry ce : list) {
+                if (ce.ch.equals(word)) {
+                    return;
+                }
+            }
+            list.add(new CharEntry(word, Math.max(1, freq)));
+            return;
+        }
+        WordEntry we = new WordEntry(word, pinyinJoined, Math.max(50, freq));
+        List<WordEntry> list = mPinyinWords.get(pinyinJoined);
+        if (list == null) {
+            list = new ArrayList<>(4);
+            mPinyinWords.put(pinyinJoined, list);
+        }
+        list.add(we);
+        List<WordEntry> fList = mFirstSyllableWords.get(syllables[0]);
+        if (fList == null) {
+            fList = new ArrayList<>(8);
+            mFirstSyllableWords.put(syllables[0], fList);
+        }
+        fList.add(we);
+    }
+
+    /** 用户导入的词库（如搜狗 .scel 转换结果），位于应用私有目录，格式与 zh_dict 相同 */
+    private void loadUserDictFile() {
+        if (mAppContext == null) {
+            return;
+        }
+        File f = ScelImporter.userDictFile(mAppContext);
+        if (!f.exists()) {
+            return;
+        }
+        BufferedReader br = null;
+        try {
+            br = new BufferedReader(new InputStreamReader(
+                    new GZIPInputStream(new FileInputStream(f), FORMAT_BUFFER), "UTF-8"));
+            String line;
+            while ((line = br.readLine()) != null) {
+                int t1 = line.indexOf('\t');
+                if (t1 <= 0) {
+                    continue;
+                }
+                int t2 = line.indexOf('\t', t1 + 1);
+                if (t2 < 0) {
+                    continue;
+                }
+                int freq;
+                try {
+                    freq = Integer.parseInt(line.substring(t2 + 1).trim());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                addDictEntry(line.substring(0, t1), line.substring(t1 + 1, t2), freq);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(br);
+        }
+    }
+
+    private void loadEnDictFile() {
+        BufferedReader br = openRawReader("en_dict");
+        if (br == null) {
+            return;
+        }
+        try {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    continue;
+                }
+                String word = line.substring(0, tab);
+                if (word.isEmpty() || mEnLookup.containsKey(word)) {
+                    continue;
+                }
+                int freq;
+                try {
+                    freq = Integer.parseInt(line.substring(tab + 1).trim());
+                } catch (NumberFormatException e) {
+                    continue;
+                }
+                EnEntry entry = new EnEntry(word, Math.max(10, freq));
+                mEnWords.add(entry);
+                mEnLookup.put(word, entry);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(br);
+        }
+    }
+
+    private void loadNextSuggestionsFile() {
+        BufferedReader br = openRawReader("next_suggest");
+        if (br == null) {
+            return;
+        }
+        try {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int tab = line.indexOf('\t');
+                if (tab <= 0) {
+                    continue;
+                }
+                String key = line.substring(0, tab);
+                String[] items = line.substring(tab + 1).split("\\|");
+                List<String> list = new ArrayList<>(items.length);
+                for (String item : items) {
+                    if (!item.isEmpty()) {
+                        list.add(item);
+                    }
+                }
+                if (!list.isEmpty()) {
+                    mNextSuggestions.put(key, list);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            closeQuietly(br);
+        }
+    }
+
+    private void closeQuietly(BufferedReader br) {
+        if (br != null) {
+            try {
+                br.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+}

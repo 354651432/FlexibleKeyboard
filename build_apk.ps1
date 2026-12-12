@@ -22,7 +22,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & "$bt\aapt2.exe" link -I $androidJar --manifest "$out\AndroidManifest.xml" --min-sdk-version 24 --target-sdk-version 35 --version-code 3 --version-name "1.2" --java "$out\gen" -o "$out\app-unaligned.apk" "$out\res_flat\res.zip"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-javac.exe -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:all -Xlint:-options -classpath $androidJar -d "$out\classes" "$proj\app\src\main\java\com\ai\flexibleKeyboard\SogouImeService.java"
+$javaFiles = Get-ChildItem -Path "$proj\app\src\main\java" -Filter "*.java" -Recurse | ForEach-Object { $_.FullName }
+javac.exe -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:all -Xlint:-options -classpath $androidJar -d "$out\classes" $javaFiles
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $classFiles = Get-ChildItem -Path "$out\classes" -Filter "*.class" -Recurse | ForEach-Object { $_.FullName }
