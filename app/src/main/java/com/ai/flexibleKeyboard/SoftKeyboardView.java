@@ -342,7 +342,8 @@ final class SoftKeyboardView extends View {
 
             // 中文双拼模式下，键位提示随输入位置动态切换：
             // 编码长度为偶数（第 1、3、5… 次按键）提示声母；为奇数（第 2、4、6… 次）提示韵母。
-            if (ime.mIsChineseMode) {
+            // 全拼方案下没有声母/韵母键位，不画提示。
+            if (ime.mIsChineseMode && !ime.mFullPinyin) {
                 boolean expectInitial = (ime.mComposing.length() % 2 == 0);
                 String hint = expectInitial ? initialHintOf(k) : k.shuangpinHint;
                 if (!hint.isEmpty()) {
@@ -379,7 +380,9 @@ final class SoftKeyboardView extends View {
 
     private String resolveDisplayLabel(KeyDef k) {
         if (k.code == CODE_SPACE) {
-            return ime.mIsChineseMode ? "微软双拼 (空格)" : "English (Space)";
+            return ime.mIsChineseMode
+                    ? (ime.mFullPinyin ? "全拼 (空格)" : "微软双拼 (空格)")
+                    : (ime.mEnCompletion ? "English (Space)" : "English (空格)");
         }
         if (k.code == CODE_MODE_SWITCH) {
             return ime.mIsChineseMode ? "中/英" : "英/中";

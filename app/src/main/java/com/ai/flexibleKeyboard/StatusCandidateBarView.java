@@ -85,6 +85,8 @@ final class StatusCandidateBarView extends LinearLayout {
 
     private final TextView mKbBadge;
     private final TextView mComposeBadge;
+    private final TextView mSchemeBadge;
+    private final TextView mCompletionBadge;
     private final TextView mModeBadge;
     private final TextView mPunctBadge;
     private final TextView mEmojiBadge;
@@ -110,14 +112,16 @@ final class StatusCandidateBarView extends LinearLayout {
         topRow.setPadding(0, 0, dp(2), 0);
 
         // 虚拟键盘状态徽章（软键盘 / 蓝牙键盘），点一下切换软键盘显隐
-        mKbBadge = createPill(context, "软键盘", COLOR_PILL_BG, COLOR_ACCENT_GREEN);
-        mKbBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        // 位置在声母/韵母之后（见下方 addView），显示为键盘图标
+        mKbBadge = createPill(context, "⌨", COLOR_PILL_BG, COLOR_ACCENT_GREEN);
+        mKbBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        mKbBadge.setMinWidth(dp(38));
+        mKbBadge.setMinHeight(dp(30));
         mKbBadge.setOnClickListener(v -> ime.toggleKeyboardVisibilityMode());
         mKbBadge.setOnLongClickListener(v -> {
             ime.openImeSettingsPage();
             return true;
         });
-        topRow.addView(mKbBadge, marginRight(dp(4)));
 
         // 当前声母/韵母状态（输入过程中实时更新，无输入时隐藏）
         mComposeBadge = createPill(context, "", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
@@ -126,6 +130,14 @@ final class StatusCandidateBarView extends LinearLayout {
         mComposeBadge.setMaxWidth(dp(190));
         mComposeBadge.setSingleLine(true);
         topRow.addView(mComposeBadge, marginRight(dp(4)));
+
+        // 键盘状态图标（紧跟声母/韵母之后）：软键盘显示中 / 已收起到蓝牙键盘
+        topRow.addView(mKbBadge, marginRight(dp(4)));
+
+        // 中文方案（双拼 / 全拼），点一下切换；英文模式下不显示（英文没有拼音方案）
+        mSchemeBadge = createPill(context, "双拼", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
+        mSchemeBadge.setOnClickListener(v -> ime.toggleFullPinyin());
+        topRow.addView(mSchemeBadge, marginRight(dp(4)));
 
         mModeBadge = createPill(context, "中", COLOR_ACCENT_BLUE, Color.WHITE);
         mModeBadge.setOnClickListener(v -> ime.toggleChineseEnglishMode());
@@ -136,6 +148,19 @@ final class StatusCandidateBarView extends LinearLayout {
         });
         topRow.addView(mModeBadge, marginRight(dp(4)));
 
+        // 英文模式补全开关：紧跟在「EN」之后，Tab 键同形图标 ↹，开=绿色，关=灰色
+        mCompletionBadge = createPill(context, "↹", COLOR_PILL_BG, COLOR_ACCENT_GREEN);
+        mCompletionBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        mCompletionBadge.setMinWidth(dp(38));
+        mCompletionBadge.setMinHeight(dp(30));
+        mCompletionBadge.setVisibility(GONE);
+        mCompletionBadge.setOnClickListener(v -> ime.toggleEnCompletion());
+        mCompletionBadge.setOnLongClickListener(v -> {
+            ime.openImeSettingsPage();
+            return true;
+        });
+        topRow.addView(mCompletionBadge, marginRight(dp(4)));
+
         mPunctBadge = createPill(context, "。", COLOR_PILL_BG, COLOR_TEXT_DARK);
         mPunctBadge.setOnClickListener(v -> ime.togglePunctuationWithHint());
         topRow.addView(mPunctBadge, marginRight(dp(4)));
@@ -145,8 +170,11 @@ final class StatusCandidateBarView extends LinearLayout {
         mEmojiBadge.setOnClickListener(v -> ime.showEmojiPicker());
         topRow.addView(mEmojiBadge, marginRight(dp(4)));
 
-        // ⌨ = 切换系统输入法（长按 = 软键盘显隐，供蓝牙键盘用户临时呼出）
-        mDeviceBadge = createPill(context, "⌨", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
+        // 🌐 = 切换系统输入法（长按 = 软键盘显隐，供蓝牙键盘用户临时呼出）
+        mDeviceBadge = createPill(context, "🌐", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
+        mDeviceBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        mDeviceBadge.setMinWidth(dp(38));
+        mDeviceBadge.setMinHeight(dp(30));
         mDeviceBadge.setOnClickListener(v -> ime.showSystemImePicker());
         mDeviceBadge.setOnLongClickListener(v -> {
             ime.toggleKeyboardVisibilityMode();
@@ -249,14 +277,29 @@ final class StatusCandidateBarView extends LinearLayout {
     }
 
     void refresh() {
-        // 虚拟键盘状态：软键盘显示中 / 已收起到蓝牙键盘
+        // 虚拟键盘状态（图标）：软键盘显示中 = 绿色键盘图标；已收起到蓝牙键盘 = 灰色
         boolean softKeys = ime.shouldShowSoftKeyboardKeys();
+        mKbBadge.setText("⌨");
         if (softKeys) {
-            mKbBadge.setText("软键盘");
             mKbBadge.setTextColor(COLOR_ACCENT_GREEN);
         } else {
-            mKbBadge.setText(ime.mHardwareKeyboardActive ? "蓝牙键盘" : "软键盘收");
-            mKbBadge.setTextColor(COLOR_TEXT_MUTED);
+            mKbBadge.setTextColor(ime.mHardwareKeyboardActive ? COLOR_TEXT_MUTED : 0xFFB0BAC8);
+        }
+
+        // 中文方案徽章：只在中文模式显示；英文模式换成「补全」开关
+        mSchemeBadge.setVisibility(ime.mIsChineseMode ? VISIBLE : GONE);
+        mSchemeBadge.setText(ime.mFullPinyin ? "全拼" : "双拼");
+        mSchemeBadge.setTextColor(ime.mFullPinyin ? COLOR_ACCENT_GREEN : COLOR_ACCENT_BLUE);
+
+        // 英文模式：显示补全开关图标 ⇥（开=绿色 + 常态底色，关=灰色 + 更灰的底色，看得出是「已关」）
+        if (ime.mIsChineseMode) {
+            mCompletionBadge.setVisibility(GONE);
+        } else {
+            mCompletionBadge.setVisibility(VISIBLE);
+            mCompletionBadge.setText("↹");
+            mCompletionBadge.setTextColor(ime.mEnCompletion ? COLOR_ACCENT_GREEN : COLOR_TEXT_MUTED);
+            GradientDrawable compBg = (GradientDrawable) mCompletionBadge.getBackground();
+            compBg.setColor(ime.mEnCompletion ? COLOR_PILL_BG : 0xFFDDE2EA);
         }
 
         // 当前声母/韵母状态
@@ -273,14 +316,13 @@ final class StatusCandidateBarView extends LinearLayout {
         GradientDrawable modeBg = (GradientDrawable) mModeBadge.getBackground();
         modeBg.setColor(ime.mIsChineseMode ? COLOR_ACCENT_BLUE : COLOR_ACCENT_GREEN);
 
-        // 标点徽章
+        // 标点徽章：只有中文模式才有全角/半角之分，英文固定半角，不显示
         mPunctBadge.setText(ime.mChinesePunctuation ? "。" : ".");
-        // 英文模式也常驻显示（英文固定半角），让用户始终能看到当前标点状态
-        mPunctBadge.setVisibility(VISIBLE);
-        mPunctBadge.setTextColor(ime.mIsChineseMode ? COLOR_TEXT_DARK : COLOR_TEXT_MUTED);
+        mPunctBadge.setVisibility(ime.mIsChineseMode ? VISIBLE : GONE);
+        mPunctBadge.setTextColor(COLOR_TEXT_DARK);
 
-        // ⌨ 徽章：统一切换系统输入法（软键盘显隐移到长按），不再兼作设备状态显示
-        mDeviceBadge.setText("⌨");
+        // 🌐 徽章：切换系统输入法（软键盘显隐在长按）
+        mDeviceBadge.setText("🌐");
         boolean hwKeyboard = !ime.shouldShowSoftKeyboardKeys();
         mDeviceBadge.setTextColor(hwKeyboard ? COLOR_TEXT_MUTED : COLOR_ACCENT_BLUE);
 

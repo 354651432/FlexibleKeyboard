@@ -90,6 +90,10 @@ public class SogouImeService extends InputMethodService {
 
     private static final String PREFS_NAME = "sogou_ime_prefs";
     private static final String PREF_USER_WORDS = "user_words_v1";
+    /** 中文方案：false = 微软双拼，true = 全拼 */
+    private static final String PREF_FULL_PINYIN = "full_pinyin_v1";
+    /** 英文模式：是否开启补全（空格/Tab 补全提示词） */
+    private static final String PREF_EN_COMPLETION = "en_completion_v1";
 
     /**
      * requestShowSelf 的强制显示标志位（SHOW_EXPLICIT | SHOW_IMPLICIT = 3）：
@@ -121,7 +125,11 @@ public class SogouImeService extends InputMethodService {
     int mBarSel = 0;
 
     /** 输入法核心模式状态 */
-    boolean mIsChineseMode = true;       // true=微软双拼, false=English
+    boolean mIsChineseMode = true;       // true=中文(双拼或全拼), false=English
+    /** 当前中文方案：false = 微软双拼（默认），true = 全拼 */
+    boolean mFullPinyin = false;
+    /** 英文模式下的「补全」开关：开=空格/Tab 补全提示词；关=纯打字，空格就是空格 */
+    boolean mEnCompletion = true;
     boolean mChinesePunctuation = true;  // true=中文全角标点, false=英文半角标点
     boolean mHardwareKeyboardActive = false;
     boolean mForceShowSoftKeyboard = false;
@@ -174,6 +182,9 @@ public class SogouImeService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         mPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        mFullPinyin = mPrefs.getBoolean(PREF_FULL_PINYIN, false);
+        mEngine.setFullPinyin(mFullPinyin);
+        mEnCompletion = mPrefs.getBoolean(PREF_EN_COMPLETION, true);
         mEngine.attach(this);
         // 词库较大（内置基础词库 + 搜狗社区词库 + 用户词库），放到后台线程加载，
         // 避免输入法首次唤出时界面卡住；真正敲键时 queryChineseShuangpin 内的
@@ -720,10 +731,32 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
 
-        // 系统快捷键（Ctrl+C / Ctrl+V / Alt+Tab 等）直接放行，但 Ctrl+. 切标点、Ctrl+P/N 上下选候选
+        // 系统快捷键（Ctrl+C / Ctrl+V / Alt+Tab 等）直接放行，但 Ctrl+. 切标点、Ctrl+, 开表情、
+// Ctrl+P/N 上下选候选、Ctrl+空格 结束补全并输入一个空格
         if (ctrlPressed) {
             if (keyCode == KeyEvent.KEYCODE_PERIOD) {
-                togglePunctuationWithHint();
+                // 中文：全角/半角标点切换；英文：切换「补全」开关
+                if (mIsChineseMode) {
+                    togglePunctuationWithHint();
+                } else {
+                    toggleEnCompletion();
+                }
+                swallow(keyCode);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_COMMA) {
+                showEmojiPicker();
+                swallow(keyCode);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_SPACE) {
+                handleCtrlSpaceCommit();
+                swallow(keyCode);
+                return true;
+            }
+            // Ctrl+删除：连同当前编码一起清掉，候选不能残留
+            if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+                handleCtrlDelete();
                 swallow(keyCode);
                 return true;
             }
@@ -945,6 +978,14 @@ public class SogouImeService extends InputMethodService {
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        // 部分 ROM 会把 Ctrl+Space 的按下事件截走（切输入法快捷键），只把抬起事件留给输入法；
+        // 所以抬起时再兜底一次：Ctrl 仍按着 + 空格抬起 = 结束补全并输入一个空格
+        boolean ctrlHeld = mHwCtrlDown || event.isCtrlPressed();
+        if (keyCode == KeyEvent.KEYCODE_SPACE && ctrlHeld
+                && !mSwallowedKeyUps.remove(keyCode)) {
+            handleCtrlSpaceCommit();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             mHwShiftDown = false;
             refreshAllBars();
@@ -1006,6 +1047,42 @@ public class SogouImeService extends InputMethodService {
                 : "标点：半角英文 .,?");
     }
 
+    /** 中文方案切换：微软双拼 ↔ 全拼（会被记住，下次唤出仍然生效） */
+    void toggleFullPinyin() {
+        if (mComposing.length() > 0) {
+            commitRawComposingDirectly();
+        }
+        mFullPinyin = !mFullPinyin;
+        mEngine.setFullPinyin(mFullPinyin);
+        if (mPrefs != null) {
+            mPrefs.edit().putBoolean(PREF_FULL_PINYIN, mFullPinyin).apply();
+        }
+        mAllCandidates.clear();
+        mCurrentPageCandidates.clear();
+        mPageIndex = 0;
+        if (mSoftKeyboardView != null) {
+            mSoftKeyboardView.invalidate();
+        }
+        refreshAllBars();
+        showTransientHint(mFullPinyin ? "中文方案：全拼" : "中文方案：微软双拼");
+    }
+
+    /** 英文模式：开关「补全」。关掉后英文就是纯打字，空格就是空格，候选窗不再弹提示词 */
+    void toggleEnCompletion() {
+        if (mComposing.length() > 0) {
+            commitRawComposingDirectly();
+        }
+        mEnCompletion = !mEnCompletion;
+        if (mPrefs != null) {
+            mPrefs.edit().putBoolean(PREF_EN_COMPLETION, mEnCompletion).apply();
+        }
+        mAllCandidates.clear();
+        mCurrentPageCandidates.clear();
+        mPageIndex = 0;
+        refreshAllBars();
+        showTransientHint(mEnCompletion ? "英文补全：开" : "英文补全：关");
+    }
+
     /** 轻量提示（不抢焦点、不影响输入），用于 Ctrl+. 这类没有界面回显的切换 */
     void showTransientHint(String text) {
         try {
@@ -1025,6 +1102,19 @@ public class SogouImeService extends InputMethodService {
     }
 
     void appendComposingChar(char ch) {
+        // 英文模式 + 关闭补全 = 纯打字：字符直接上屏，不进 composing，
+        // 否则编辑器里会显示一条 composing 下划线（用户明确不要）
+        if (!mIsChineseMode && !mEnCompletion) {
+            commitTextDirect(String.valueOf(ch));
+            if (mComposing.length() > 0) {
+                mComposing.setLength(0);
+            }
+            mAllCandidates.clear();
+            mCurrentPageCandidates.clear();
+            mPageIndex = 0;
+            refreshAllBars();
+            return;
+        }
         if (!mHasValidCursorAnchor) {
             requestCursorMonitor();
         }
@@ -1049,7 +1139,7 @@ public class SogouImeService extends InputMethodService {
                 return true;
             }
         }
-        Candidate defaultCand = getCursorCandidate();
+        Candidate defaultCand = pickCompletionCandidate();
         if (mComposing.length() > 0) {
             if (defaultCand != null) {
                 selectCandidate(defaultCand);
@@ -1063,6 +1153,27 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Tab / 空格补全用的候选：跳过与当前输入完全一样的「原串回显」，取真正的提示词；
+     * 只有「echo 之外没有别的候选」时才用回显（等同于按原串上屏）。
+     */
+    Candidate pickCompletionCandidate() {
+        if (mCurrentPageCandidates.isEmpty()) {
+            return mAllCandidates.isEmpty() ? null : mAllCandidates.get(0);
+        }
+        String raw = mComposing.toString().toLowerCase(Locale.ROOT);
+        for (Candidate c : mCurrentPageCandidates) {
+            if (c.text == null) {
+                continue;
+            }
+            if (!raw.isEmpty() && c.text.toLowerCase(Locale.ROOT).equals(raw)) {
+                continue;
+            }
+            return c;
+        }
+        return mCurrentPageCandidates.get(0);
     }
 
     /** 光标位置选中的候选：tab 取 mExpandedSel，bar 取 mBarSel，都没有则退回第 1 条 */
@@ -1146,13 +1257,40 @@ public class SogouImeService extends InputMethodService {
         }
     }
 
+    /** Ctrl + 删除键：丢弃当前整段编码（不在编辑器里留半截），同时清空候选与候选窗 */
+    private void handleCtrlDelete() {
+        if (mComposing.length() > 0) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) {
+                // setComposingText("") + finishComposingText() = 把还没上屏的编码整段丢掉
+                ic.setComposingText("", 1);
+                ic.finishComposingText();
+            }
+            mAutoSpacePending = false;
+            resetComposingState(false);
+            return;
+        }
+        // 没有编码时就是普通删除：删一个字，并确保候选（联想词）跟着清空
+        mAutoSpacePending = false;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) {
+            CharSequence selected = ic.getSelectedText(0);
+            if (!TextUtils.isEmpty(selected)) {
+                ic.commitText("", 1);
+            } else {
+                ic.deleteSurroundingText(1, 0);
+            }
+        }
+        resetComposingState(false);
+    }
+
     /**
      * 软键盘 L 键右侧的专用 “ing” 键：
      * - 中文双拼：优先按韵母键 ';'（声母后接 ing），零声母/新音节时按 "o"+"y" 组成 ing
      * - 英文模式：直接补上 ing 三个字母
      */
     void handleIngKey() {
-        if (mIsChineseMode) {
+        if (mIsChineseMode && !mFullPinyin) {
             String cur = mComposing.toString();
             if (cur.length() % 2 == 1 && mEngine.canAppendSemicolonShuangpin(cur)) {
                 appendComposingChar(';');
@@ -1192,16 +1330,55 @@ public class SogouImeService extends InputMethodService {
                 commitRawComposingDirectly();
             }
         } else {
-            // 英文模式按空格：保留用户实际输入文本上屏并加空格，避免强行误纠错；需要提示词可直接按数字键 1~9 选择
-            String raw = mComposing.toString();
-            commitTextDirect(raw + " ");
-            mComposing.setLength(0);
-            mAllCandidates.clear();
-            mCurrentPageCandidates.clear();
-            mPageIndex = 0;
-            mEngine.learnEnglishWord(raw.toLowerCase(Locale.ROOT));
-            refreshAllBars();
+            // 英文模式：关了补全就是纯打字，空格直接补一个空格
+            if (!mEnCompletion) {
+                String raw = mComposing.toString();
+                commitTextDirect(raw + " ");
+                mComposing.setLength(0);
+                mAllCandidates.clear();
+                mCurrentPageCandidates.clear();
+                mPageIndex = 0;
+                mEngine.learnEnglishWord(raw.toLowerCase(Locale.ROOT));
+                refreshAllBars();
+                return;
+            }
+            // 英文模式：空格 = 上屏「当前高亮」的那条候选（默认第 1 条，很可能就是你刚敲的词本身，
+            // 例如 me + 空格 → me，而不是被补成 mean）；想补成更长的词按 Tab 或直接选候选
+            if (!mCurrentPageCandidates.isEmpty()) {
+                int idx = Math.max(0, Math.min(mBarSel, mCurrentPageCandidates.size() - 1));
+                selectCandidate(mCurrentPageCandidates.get(idx));
+            } else {
+                String raw = mComposing.toString();
+                commitTextDirect(raw + " ");
+                mComposing.setLength(0);
+                mAllCandidates.clear();
+                mCurrentPageCandidates.clear();
+                mPageIndex = 0;
+                mEngine.learnEnglishWord(raw.toLowerCase(Locale.ROOT));
+                refreshAllBars();
+            }
         }
+    }
+
+    /** Ctrl+空格：结束补全（不上屏候选），把当前原串直接上屏并追加一个空格 */
+    void handleCtrlSpaceCommit() {
+        String raw = mComposing.toString();
+        if (raw.isEmpty()) {
+            commitTextDirect(" ");
+            return;
+        }
+        mComposing.setLength(0);
+        mAllCandidates.clear();
+        mCurrentPageCandidates.clear();
+        mPageIndex = 0;
+        mShowCandidateExpanded = false;
+        mExpandedSel = -1;
+        mBarSel = 0;
+        commitTextDirect(raw + " ");
+        if (!mIsChineseMode) {
+            mEngine.learnEnglishWord(raw.toLowerCase(Locale.ROOT));
+        }
+        refreshAllBars();
     }
 
     /**
@@ -1350,7 +1527,7 @@ public class SogouImeService extends InputMethodService {
         }
         if (mIsChineseMode) {
             mAllCandidates.addAll(mEngine.queryChineseShuangpin(query));
-        } else {
+        } else if (mEnCompletion) {
             mAllCandidates.addAll(mEngine.queryEnglish(query));
         }
         paginateCandidates();
@@ -1535,6 +1712,9 @@ public class SogouImeService extends InputMethodService {
     String currentShuangpinStatus() {
         if (!mIsChineseMode || mComposing.length() == 0) {
             return "";
+        }
+        if (mFullPinyin) {
+            return mEngine.describeFullPinyinTail(mComposing.toString());
         }
         int n = mComposing.length();
         char last = mComposing.charAt(n - 1);

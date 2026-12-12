@@ -27,6 +27,16 @@ final class ImeEngine {
     private static final int FORMAT_BUFFER = 1 << 16;
 
     private boolean mLoaded = false;
+    /** 中文方案：false = 微软双拼（默认），true = 全拼 */
+    private boolean mFullPinyin = false;
+
+    void setFullPinyin(boolean full) {
+        mFullPinyin = full;
+    }
+
+    boolean isFullPinyin() {
+        return mFullPinyin;
+    }
     /** 用于读取 res/raw 下的词库数据文件（代码内不内嵌任何词条） */
     private Context mAppContext = null;
 
@@ -341,6 +351,9 @@ final class ImeEngine {
      * 微软双拼核心查询：整句 Viterbi 解码 + 用户记忆 + 词组 + 奇数位简拼提示 + 单字
      */
     List<Candidate> queryChineseShuangpin(String raw) {
+        if (mFullPinyin) {
+            return queryChineseFullPinyin(raw);
+        }
         ensureLoaded();
         String code = raw.toLowerCase(Locale.ROOT);
         int len = code.length();
@@ -474,6 +487,253 @@ final class ImeEngine {
 
         applyPickHistory(code, results);
         return results;
+    }
+
+    // ------------------------------------------------------------------ 全拼
+
+    /** 全拼切分结果：已切完的音节 + 每个音节结束处的字符位置 + 尾部半截 */
+    private static final class FullSplit {
+        final List<String> syllables = new ArrayList<>();
+        final List<Integer> spans = new ArrayList<>();
+        String tail = "";
+
+        FullSplit() {
+            spans.add(0);
+        }
+    }
+
+    private static final int MAX_FULL_SYL = 6;
+
+    /**
+     * 把全拼串按音节切分。优先「切完后剩余部分也能切完」的切法，找不到时把剩余部分当尾部半截
+     * （用户还在敲最后一个音节，如 ni'h）。
+     */
+    private FullSplit splitFullPinyin(String code) {
+        FullSplit out = new FullSplit();
+        int n = code.length();
+        boolean[] ok = new boolean[n + 1];
+        ok[n] = true;
+        for (int i = n - 1; i >= 0; i--) {
+            if (code.charAt(i) == '\'') {
+                ok[i] = ok[i + 1];
+                continue;
+            }
+            for (int len = Math.min(MAX_FULL_SYL, n - i); len >= 1; len--) {
+                String cand = code.substring(i, i + len);
+                if (cand.indexOf('\'') >= 0) {
+                    continue;
+                }
+                if (mValidPinyins.contains(cand) && ok[i + len]) {
+                    ok[i] = true;
+                    break;
+                }
+            }
+        }
+        int i = 0;
+        while (i < n) {
+            if (code.charAt(i) == '\'') {
+                i++;
+                out.spans.set(out.spans.size() - 1, i);
+                continue;
+            }
+            int best = -1;
+            for (int len = Math.min(MAX_FULL_SYL, n - i); len >= 1; len--) {
+                String cand = code.substring(i, i + len);
+                if (cand.indexOf('\'') >= 0) {
+                    continue;
+                }
+                if (mValidPinyins.contains(cand) && (i + len == n || ok[i + len])) {
+                    best = len;
+                    break;
+                }
+            }
+            if (best < 0) {
+                out.tail = code.substring(i);
+                return out;
+            }
+            out.syllables.add(code.substring(i, i + best));
+            i += best;
+            out.spans.add(i);
+        }
+        return out;
+    }
+
+    /**
+     * 全拼查询：音节切分后复用同一套词库 / 整句 / 调频逻辑。
+     * 候选的 codeLength 记为该词覆盖到的原始字符数（全拼不等长，不能像双拼那样用「音节数×2」）。
+     */
+    List<Candidate> queryChineseFullPinyin(String raw) {
+        ensureLoaded();
+        String code = raw == null ? "" : raw.toLowerCase(Locale.ROOT);
+        FullSplit sp = splitFullPinyin(code);
+        List<Candidate> results = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int syl = sp.syllables.size();
+
+        if (syl == 0) {
+            // 只敲了半截声母：给出该前缀下最高频的单字
+            if (!sp.tail.isEmpty()) {
+                List<Candidate> hints = new ArrayList<>();
+                for (String py : mValidPinyins) {
+                    if (!py.startsWith(sp.tail)) {
+                        continue;
+                    }
+                    List<CharEntry> list = mPinyinChars.get(py);
+                    if (list != null && !list.isEmpty()) {
+                        CharEntry top = list.get(0);
+                        hints.add(new Candidate(top.ch, code.length(), top.freq, false));
+                    }
+                }
+                Collections.sort(hints, (a, b) -> Integer.compare(b.score, a.score));
+                for (int i = 0; i < Math.min(20, hints.size()); i++) {
+                    Candidate c = hints.get(i);
+                    if (seen.add(c.text)) {
+                        results.add(c);
+                    }
+                }
+            }
+            return results;
+        }
+
+        List<List<String>> pos = new ArrayList<>(syl);
+        for (String s : sp.syllables) {
+            pos.add(Collections.singletonList(s));
+        }
+        int fullLen = sp.spans.get(syl);
+
+        // 0. 用户记忆的自造词优先
+        LinkedHashMap<String, Integer> learnedMap = mUserLearned.get(code);
+        if (learnedMap != null) {
+            List<Map.Entry<String, Integer>> learnedList = new ArrayList<>(learnedMap.entrySet());
+            Collections.sort(learnedList, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
+            for (Map.Entry<String, Integer> e : learnedList) {
+                if (seen.add(e.getKey())) {
+                    results.add(new Candidate(e.getKey(), fullLen, 1000000 + e.getValue(), true));
+                }
+            }
+        }
+
+        if (syl >= 2) {
+            // 1. 整串精确词
+            for (String key : expandPinyinKeys(pos, 0, syl)) {
+                List<WordEntry> wList = mPinyinWords.get(key);
+                if (wList == null) {
+                    continue;
+                }
+                for (WordEntry w : wList) {
+                    if (seen.add(w.word)) {
+                        results.add(new Candidate(w.word, fullLen, w.freq + 20000, true));
+                    }
+                }
+            }
+            // 2. 整句
+            for (Candidate s : runViterbiSentence(pos, syl)) {
+                if (seen.add(s.text)) {
+                    results.add(new Candidate(s.text, fullLen, s.score, true));
+                }
+            }
+            // 3. 前缀多字词（选词后自动保留剩余编码）
+            for (int subLen = Math.min(syl, 4); subLen >= 2; subLen--) {
+                List<Candidate> subCands = new ArrayList<>();
+                int codeLen = sp.spans.get(subLen);
+                for (String key : expandPinyinKeys(pos, 0, subLen)) {
+                    List<WordEntry> wList = mPinyinWords.get(key);
+                    if (wList == null) {
+                        continue;
+                    }
+                    for (WordEntry w : wList) {
+                        subCands.add(new Candidate(w.word, codeLen, w.freq + subLen * 1500, true));
+                    }
+                }
+                Collections.sort(subCands, (a, b) -> Integer.compare(b.score, a.score));
+                for (Candidate c : subCands) {
+                    if (seen.add(c.text)) {
+                        results.add(c);
+                    }
+                }
+            }
+        }
+
+        // 4. 首音节单字
+        int firstCodeLen = sp.spans.get(1);
+        List<CharEntry> chars = new ArrayList<>();
+        for (String py : pos.get(0)) {
+            List<CharEntry> list = mPinyinChars.get(py);
+            if (list != null) {
+                chars.addAll(list);
+            }
+        }
+        Collections.sort(chars, (a, b) -> Integer.compare(b.freq, a.freq));
+        for (CharEntry ce : chars) {
+            if (seen.add(ce.ch)) {
+                results.add(new Candidate(ce.ch, firstCodeLen, ce.freq, false));
+            }
+        }
+
+        // 5. 尾部半截：已有音节 + 下一音节声母的词组提示（如 ni'h → 你好）
+        if (!sp.tail.isEmpty() && syl == 1) {
+            List<WordEntry> wList = mFirstSyllableWords.get(sp.syllables.get(0));
+            if (wList != null) {
+                for (WordEntry w : wList) {
+                    String[] parts = w.pinyinJoined.split("'");
+                    if (parts.length == 2 && parts[1].startsWith(sp.tail)) {
+                        if (seen.add(w.word)) {
+                            results.add(new Candidate(w.word, code.length(), w.freq + 5000, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        applyPickHistory(code, results);
+        return results;
+    }
+
+    /**
+     * 状态栏用：全拼模式下当前最后一段的「声母 / 韵母」描述。
+     */
+    String describeFullPinyinTail(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        String code = raw.toLowerCase(Locale.ROOT);
+        FullSplit sp = splitFullPinyin(code);
+        boolean pending = !sp.tail.isEmpty();
+        String seg;
+        if (pending) {
+            seg = sp.tail;
+        } else if (!sp.syllables.isEmpty()) {
+            seg = sp.syllables.get(sp.syllables.size() - 1);
+        } else {
+            return "";
+        }
+        if (seg.isEmpty()) {
+            return "";
+        }
+        String initial = initialOfSyllable(seg);
+        String fin = seg.substring(initial.length());
+        if (initial.isEmpty()) {
+            return fin.isEmpty() ? "" : (pending ? "韵母 " + fin + "…" : "韵母 " + fin);
+        }
+        if (fin.isEmpty()) {
+            return "声母 " + initial + (pending ? "（待韵母）" : "");
+        }
+        return "声母 " + initial + " · 韵母 " + fin + (pending ? "…" : "");
+    }
+
+    /** 取音节的声母（zh/ch/sh 算两个字母，零声母返回空串） */
+    private static String initialOfSyllable(String syl) {
+        if (syl == null || syl.isEmpty()) {
+            return "";
+        }
+        if (syl.startsWith("zh") || syl.startsWith("ch") || syl.startsWith("sh")) {
+            return syl.substring(0, 2);
+        }
+        char c = syl.charAt(0);
+        if ("bpmfdtnlgkhjqxrzcsyw".indexOf(c) >= 0) {
+            return syl.substring(0, 1);
+        }
+        return "";
     }
 
     /** 记录一次上屏（候选词调频）。pos 为该词在候选列表中的位次，0 表示第一位。 */
@@ -800,11 +1060,8 @@ final class ImeEngine {
             }
         }
 
-        // 保留用户输入的小写原词以便通过数字键选中（若无任何联想词则自然位于第 1 位）
-        if (seen.add(q)) {
-            int insertPos = Math.min(out.size(), 4);
-            out.add(insertPos, new Candidate(q, raw.length(), 100, false));
-        }
+        // 不再把「用户原串」硬塞进候选表：不是词就不该出现在补全列表里（如 ther）。
+        // 只有词库里真实存在的词才会走到上面的精确命中分支。
         return out;
     }
 

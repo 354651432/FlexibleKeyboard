@@ -154,20 +154,24 @@ final class CursorCandidatePopupView extends LinearLayout {
     }
 
     void refresh() {
-        mModeTag.setText(ime.mIsChineseMode ? "双拼" : "EN");
+        mModeTag.setText(!ime.mIsChineseMode ? "EN" : (ime.mFullPinyin ? "全拼" : "双拼"));
         ((GradientDrawable) mModeTag.getBackground())
                 .setColor(ime.mIsChineseMode ? COLOR_ACCENT_BLUE : COLOR_ACCENT_GREEN);
 
         String raw = ime.mComposing.toString();
         if (raw.isEmpty()) {
             mCodePreview.setText("联想词");
-        } else if (ime.mIsChineseMode) {
+        } else if (ime.mIsChineseMode && !ime.mFullPinyin) {
             mCodePreview.setText(raw + " · " + ime.mEngine.formatPinyinPreview(raw));
         } else {
             mCodePreview.setText(raw);
         }
 
         Candidate def = ime.getCursorCandidate();
+        if (def != null && !raw.isEmpty() && def.text != null && def.text.equalsIgnoreCase(raw)) {
+            // 光标停在「原串回显」上时，Tab 提示显示真正会被补全的词
+            def = ime.pickCompletionCandidate();
+        }
         if (def != null) {
             mTabChip.setVisibility(VISIBLE);
             mTabChip.setText("Tab ↹ " + def.text);
@@ -314,7 +318,9 @@ final class CursorCandidatePopupView extends LinearLayout {
             // 序号始终占位（非当前行用透明色），这样每列都能上下对齐
             boolean showNumber = (rowIndex == selRow);
 
-            TextView cell = makeCell(c, (i % cols + 1) + ". ", selected, showNumber);
+            // 序号格式必须与 bar 完全一致（"1." 不带空格），否则 tab 每格都多一个空格宽度，
+            // 9 列叠加后整块网格就比 bar 明显更宽
+            TextView cell = makeCell(c, (i % cols + 1) + ".", selected, showNumber);
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
             clp.leftMargin = (i % cols == 0) ? 0 : dp(2);
@@ -322,20 +328,26 @@ final class CursorCandidatePopupView extends LinearLayout {
             mCells.add(cell);
         }
 
-        // 统一列宽 = 所有格子里最宽的那个，保证网格对齐又不留下多余空隙
-        int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
-        int cellW = 0;
+        // 按列统一宽度：同一列取该列最宽的格子，既保证上下对齐，又不会让整块网格
+        // 比 bar 形态（自然宽度）更宽 —— 之前用「所有格子最宽值」会把每格都撑到最长词那么宽
+        int[] colW = new int[Math.max(1, cols)];
         int cellH = 0;
-        for (TextView cell : mCells) {
+        int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        for (int i = 0; i < mCells.size(); i++) {
+            TextView cell = mCells.get(i);
             cell.measure(unspecified, unspecified);
-            cellW = Math.max(cellW, cell.getMeasuredWidth());
+            int col = i % cols;
+            if (col < colW.length) {
+                colW[col] = Math.max(colW[col], cell.getMeasuredWidth());
+            }
             cellH = Math.max(cellH, cell.getMeasuredHeight());
         }
-        for (TextView cell : mCells) {
-            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) cell.getLayoutParams();
-            lp.width = cellW;
+        for (int i = 0; i < mCells.size(); i++) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) mCells.get(i).getLayoutParams();
+            int col = i % cols;
+            lp.width = (col < colW.length) ? colW[col] : LayoutParams.WRAP_CONTENT;
             lp.height = cellH;
-            cell.setLayoutParams(lp);
+            mCells.get(i).setLayoutParams(lp);
         }
     }
 }

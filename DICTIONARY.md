@@ -8,7 +8,7 @@ APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只�
 | 文件 | 格式（UTF-8，TAB 分列） | 当前规模 |
 | --- | --- | --- |
 | `zh_dict.gz` | `词<TAB>拼'音<TAB>频度`，多字词音节用 `'` 分隔，须与字数相等 | 126,273 行 / 约 1.07 MB |
-| `en_dict.gz` | `word<TAB>频度`，全小写 | 46,684 词 / 约 233 KB |
+| `en_dict.gz` | `word<TAB>频度`，全小写，**已按真实词表过滤** | 36,905 词 / 约 180 KB |
 | `next_suggest.gz` | `上文词<TAB>联想1|联想2|...` | 15 组 |
 | `files/user_dict.tsv.gz`（运行时生成） | 同 `zh_dict.gz`，用户导入的搜狗词库 | 视导入内容 |
 
@@ -25,6 +25,12 @@ APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只�
 | 同上 `cn_dicts/base.dict.yaml` | 词语（按词频取前 80,000 条） | GPL-3.0 |
 | 同上 `cn_dicts/others.dict.yaml` | 口语/多音容错词（可按需并入） | GPL-3.0 |
 | [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) `en_50k.txt` | 英文词频 | MIT |
+| [dwyl/english-words](https://github.com/dwyl/english-words) `words_alpha.txt` | 英文白名单（过滤掉字幕词频表里的碎片/人名，如 `ther`） | MIT |
+
+> `en_50k.txt` 是字幕词频表，里面混着大量不是单词的碎片和人名（`ther`/`ter`/`hannah`/`marcus`…），
+> 直接入包会让补全候选出现「敲的不是词却当成词」。所以用 `tools/filter_en_words.py` 以 `words_alpha.txt`
+> 做白名单二次过滤：46,684 → 36,905 词（丢掉的 9,779 条里绝大多数是专名和字幕碎片）。
+> 代价是个别口语缩写（`hmm`/`kinda`/`outta`/`nothin`）和小众网络词会被一起丢掉——宁可少，不要假。
 
 > 因为随包分发的是 GPL-3.0 词库，**对外发布 APK 时需同时提供源码或书面声明**（GPL-3.0 的传染性要求）。
 > 若需闭源商用，请把 `build_dict.py` 的来源换成 CC-BY / MIT / 自建词库后重新生成。
@@ -32,10 +38,13 @@ APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只�
 重新生成：
 
 ```powershell
-python tools\build_dict.py     # 生成 zh_dict.gz / en_dict.gz
-python tools\verify_dict.py    # 校验：bad=0 且探针词命中
-python tools\build_next.py     # 生成 next_suggest.gz
+python tools\build_dict.py        # 生成 zh_dict.gz / en_dict.gz
+python tools\filter_en_words.py   # en_dict.gz 白名单过滤（剔除 ther 这类非单词）
+python tools\verify_dict.py       # 校验：bad=0 且探针词命中
+python tools\build_next.py        # 生成 next_suggest.gz
 ```
+
+> 重跑 `build_dict.py` 会把 `en_dict.gz` 覆盖回未过滤版本，记得紧接着跑一次 `filter_en_words.py`。
 
 `tools/dictsrc/` 内文件从 jsDelivr 镜像下载（GitHub raw 直连在本机不可用）：
 
