@@ -778,26 +778,34 @@ public class SogouImeService extends InputMethodService {
             return super.onKeyDown(keyCode, event);
         }
 
-        // 方向键：↑↓ 换行（跨一整行），←→ 换列（一格）
-        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-            moveCandidateSelection(-EXPANDED_COLS);
-            swallow(keyCode);
-            return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-            moveCandidateSelection(EXPANDED_COLS);
-            swallow(keyCode);
-            return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
-            moveCandidateSelection(-1);
-            swallow(keyCode);
-            return true;
-        }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            moveCandidateSelection(1);
-            swallow(keyCode);
-            return true;
+        // 方向键：有候选时 ↑↓ 换行（跨一整行）、←→ 换列（一格）；
+        // 没候选（含英文关闭补全的纯打字）时把方向键交回编辑器移动光标，按住 Shift 则扩展选区
+        boolean hasCandidates = !mAllCandidates.isEmpty() || mShowCandidateExpanded
+                || mComposing.length() > 0;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (hasCandidates) {
+                if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+                    moveCandidateSelection(-EXPANDED_COLS);
+                } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    moveCandidateSelection(EXPANDED_COLS);
+                } else if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    moveCandidateSelection(-1);
+                } else {
+                    moveCandidateSelection(1);
+                }
+                swallow(keyCode);
+                return true;
+            }
+            if (isCursorAtEditorEdge(keyCode)) {
+                // 已经在文本开头/结尾：不再把方向键递给编辑器，否则焦点会被移出文本框
+                swallow(keyCode);
+                return true;
+            }
+            if (sendEditorArrow(keyCode, shiftPressed || event.isShiftPressed())) {
+                swallow(keyCode);
+                return true;
+            }
         }
 
         // 1) Shift + Space：切换中英文
@@ -949,6 +957,14 @@ public class SogouImeService extends InputMethodService {
             }
         }
 
+        // 反引号 ` (Shift+` = ~)：英文模式下当普通字符处理，继续留在编码里查补全，
+        // 不再直接上屏打断候选（中文模式仍按标点流程走）
+        if (keyCode == KeyEvent.KEYCODE_GRAVE && !mIsChineseMode) {
+            appendComposingChar(shiftPressed ? '~' : '`');
+            swallow(keyCode);
+            return true;
+        }
+
         // 8) 空格（空编码时）
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             handleSpaceKey();
@@ -961,6 +977,14 @@ public class SogouImeService extends InputMethodService {
         if (unicode >= 32 && unicode <= 126) {
             char ch = (char) unicode;
             if (!Character.isLetterOrDigit(ch)) {
+                // 成对符号按 IDE 行为补全（左半边自动补右半边，光标停在中间；下一个字符已经是
+                // 右半边时只挪光标）。英文用 ASCII，中文+全角标点用 （）【】“”‘’《》
+                if (isPairedSymbol(ch)) {
+                    if (handlePairedSymbol(ch)) {
+                        swallow(keyCode);
+                        return true;
+                    }
+                }
                 handleSymbolInput(ch);
                 swallow(keyCode);
                 return true;
@@ -1257,31 +1281,82 @@ public class SogouImeService extends InputMethodService {
         }
     }
 
-    /** Ctrl + 删除键：丢弃当前整段编码（不在编辑器里留半截），同时清空候选与候选窗 */
+    /**
+     * Ctrl + 删除键：按「词」删。
+     * - 有编码：整段编码直接丢弃（不能删成半截拼音），候选一并清空
+     * - 无编码：中文整词（最近上屏的候选）优先，英文删到上一个空格，纯标点/汉字退化为删一个字
+     */
     private void handleCtrlDelete() {
+        mAutoSpacePending = false;
+        InputConnection ic = getCurrentInputConnection();
         if (mComposing.length() > 0) {
-            InputConnection ic = getCurrentInputConnection();
             if (ic != null) {
                 // setComposingText("") + finishComposingText() = 把还没上屏的编码整段丢掉
                 ic.setComposingText("", 1);
                 ic.finishComposingText();
             }
-            mAutoSpacePending = false;
+            resetComposingState(false);
+            // 注意：不清 mLastCommittedChinese —— 它是「已上屏的那个词」，和残留编码无关，
+            // 清掉会导致下一次 Ctrl+删除 找不到词边界，只能删一个字
+            return;
+        }
+        if (ic == null) {
             resetComposingState(false);
             return;
         }
-        // 没有编码时就是普通删除：删一个字，并确保候选（联想词）跟着清空
-        mAutoSpacePending = false;
-        InputConnection ic = getCurrentInputConnection();
-        if (ic != null) {
-            CharSequence selected = ic.getSelectedText(0);
-            if (!TextUtils.isEmpty(selected)) {
-                ic.commitText("", 1);
-            } else {
-                ic.deleteSurroundingText(1, 0);
+        String hint = mLastCommittedChinese;
+        CharSequence selected = ic.getSelectedText(0);
+        if (!TextUtils.isEmpty(selected)) {
+            ic.commitText("", 1);
+        } else {
+            int n = measureWordDeleteLength(ic, hint);
+            if (n > 0) {
+                ic.deleteSurroundingText(n, 0);
             }
         }
         resetComposingState(false);
+        // 词已删掉，提示词同步作废，避免下一次再按老词长去删
+        mLastCommittedChinese = "";
+    }
+
+    /** 计算 Ctrl+删除 需要往前删的字符数（至少 1） */
+    private int measureWordDeleteLength(InputConnection ic, String hint) {
+        CharSequence cs = ic.getTextBeforeCursor(128, 0);
+        if (cs == null || cs.length() == 0) {
+            return 1;
+        }
+        String s = cs.toString();
+        // 中文：光标前正好是刚上屏的那个词，就整词删掉
+        if (hint != null && !hint.isEmpty() && s.endsWith(hint)) {
+            return hint.length();
+        }
+        int i = s.length();
+        while (i > 0 && Character.isWhitespace(s.charAt(i - 1))) {
+            i--;
+        }
+        int trailingWs = s.length() - i;
+        if (i == 0) {
+            // 前面全是空白：把空白清掉，但至少删 1 个
+            return Math.max(1, trailingWs);
+        }
+        char last = s.charAt(i - 1);
+        if (isCjkChar(last)) {
+            // 汉字没有空格分界，硬删整段会把整句吞掉，退回删一个字
+            return trailingWs + 1;
+        }
+        // 英文/数字：删到上一个空白为止
+        while (i > 0 && !Character.isWhitespace(s.charAt(i - 1))) {
+            i--;
+        }
+        return Math.max(1, s.length() - i);
+    }
+
+    private static boolean isCjkChar(char c) {
+        return (c >= 0x3000 && c <= 0x303F)     // CJK 标点
+                || (c >= 0x3400 && c <= 0x4DBF) // 扩展 A
+                || (c >= 0x4E00 && c <= 0x9FFF) // 基本区
+                || (c >= 0xF900 && c <= 0xFAFF) // 兼容区
+                || (c >= 0xFF00 && c <= 0xFFEF); // 全角
     }
 
     /**
@@ -1403,6 +1478,165 @@ public class SogouImeService extends InputMethodService {
             ic.finishComposingText();
         }
         refreshAllBars();
+    }
+
+    // ---------------------------------------------------------------- 成对符号（IDE 行为）
+
+    /** 参与自动配对的符号（按键上的 ASCII 形态）：( ) [ ] { } ' " < > */
+    private static boolean isPairedSymbol(char ch) {
+        return ch == '(' || ch == '[' || ch == '{' || ch == '\'' || ch == '"'
+                || ch == ')' || ch == ']' || ch == '}' || ch == '<' || ch == '>';
+    }
+
+    /**
+     * 按键字符 → 实际要上屏的「左+右」。
+     * 返回值 char[]{open, close}；只敲右半边时 open = 0；不参与配对返回 null。
+     * 英文模式用 ASCII；中文模式且开了中文标点时用全角标点（（）【】“”‘’《》）。
+     */
+    private char[] pairFor(char ch) {
+        boolean fullWidth = mIsChineseMode && mChinesePunctuation;
+        switch (ch) {
+            case '(': return fullWidth ? new char[]{'（', '）'} : new char[]{'(', ')'};
+            case ')': return new char[]{0, fullWidth ? '）' : ')'};
+            case '[': return fullWidth ? new char[]{'【', '】'} : new char[]{'[', ']'};
+            case ']': return new char[]{0, fullWidth ? '】' : ']'};
+            case '{': return fullWidth ? null : new char[]{'{', '}'};
+            case '}': return fullWidth ? null : new char[]{0, '}'};
+            case '"': return fullWidth ? new char[]{'“', '”'} : new char[]{'"', '"'};
+            case '\'': return fullWidth ? new char[]{'‘', '’'} : new char[]{'\'', '\''};
+            case '<': return fullWidth ? new char[]{'《', '》'} : null;
+            case '>': return fullWidth ? new char[]{0, '》'} : null;
+            default: return null;
+        }
+    }
+
+    /**
+     * 成对符号，模仿 IDE：
+     * - 敲左半边：直接上屏「左+右」，光标回到中间
+     * - 光标下一个字符正好是本对的右半边：不重复插入，只把光标右移一格
+     * - 只敲右半边（如 `)`）：下一个是 `）` 就跳过去，否则补一个右半边
+     */
+    private boolean handlePairedSymbol(char ch) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return false;
+        }
+        char[] pair = pairFor(ch);
+        if (pair == null) {
+            return false;
+        }
+        mAutoSpacePending = false;
+        char open = pair[0];
+        char close = pair[1];
+
+        // 有选区：用符号把选区包起来（不删选区内容）
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) {
+            // 先把编辑器里的组合区结束掉，否则 commitText 只会替换组合区、选区内容被重复插一遍
+            ic.finishComposingText();
+            if (mComposing.length() > 0) {
+                resetComposingState(false);
+            }
+            CharSequence sel2 = ic.getSelectedText(0);
+            if (sel2 != null && sel2.length() > 0) {
+                String wrapped = (open == 0 ? "" : String.valueOf(open)) + sel2
+                        + String.valueOf(close);
+                ic.commitText(wrapped, 1);
+                refreshAllBars();
+                return true;
+            }
+            sel = null;
+        }
+
+        // 有未上屏编码时先按「打标点」的老规矩处理：中文把当前候选顶上屏，英文原串上屏，
+        // 配对符号接在后面，不会把符号混进编码里
+        if (mComposing.length() > 0) {
+            if (mIsChineseMode && !mAllCandidates.isEmpty()) {
+                Candidate top = !mCurrentPageCandidates.isEmpty()
+                        ? mCurrentPageCandidates.get(0) : mAllCandidates.get(0);
+                if (top != null) {
+                    commitCandidateInternal(top, true);
+                }
+            }
+            if (mComposing.length() > 0) {
+                String raw = mComposing.toString();
+                mComposing.setLength(0);
+                mAllCandidates.clear();
+                mCurrentPageCandidates.clear();
+                mPageIndex = 0;
+                mShowCandidateExpanded = false;
+                mExpandedSel = -1;
+                mBarSel = 0;
+                ic.commitText(raw, 1);
+            }
+        }
+        ic.finishComposingText();
+
+        CharSequence after = ic.getTextAfterCursor(1, 0);
+        boolean nextIsClose = after != null && after.length() == 1 && after.charAt(0) == close;
+
+        if (nextIsClose) {
+            // 后面已经是右半边了：只挪光标，不产生新字符
+            sendArrowKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT);
+        } else if (open == 0) {
+            ic.commitText(String.valueOf(close), 1);
+        } else {
+            ic.commitText(String.valueOf(open) + close, 1);
+            sendArrowKey(ic, KeyEvent.KEYCODE_DPAD_LEFT);
+        }
+        refreshAllBars();
+        return true;
+    }
+
+    /**
+     * 往编辑器里补发一个方向键（改光标位置，不经过输入法的按键处理）。
+     * 顺手清掉 Shift 的 meta：像 Shift+`<` 出「《》」时，Shift 还按着，
+     * 不清的话编辑器会把左移当成「扩展选区」，把刚补上的书名号选中。
+     */
+    private void sendArrowKey(InputConnection ic, int keyCode) {
+        sendEditorArrow(ic, keyCode, false);
+    }
+
+    /** 光标是否已经顶到文本边界（顶到了就别再把方向键递给编辑器，免得焦点跑出输入框） */
+    private boolean isCursorAtEditorEdge(int keyCode) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return true;
+        }
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) {
+            // 有选区时方向键是「收选区」，可以正常下发
+            return false;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            CharSequence before = ic.getTextBeforeCursor(1, 0);
+            return before == null || before.length() == 0;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            CharSequence after = ic.getTextAfterCursor(1, 0);
+            return after == null || after.length() == 0;
+        }
+        return false;
+    }
+
+    /** 给编辑器发方向键；extend = 按住 Shift 时的选区扩展 */
+    private boolean sendEditorArrow(int keyCode, boolean extend) {
+        return sendEditorArrow(getCurrentInputConnection(), keyCode, extend);
+    }
+
+    private boolean sendEditorArrow(InputConnection ic, int keyCode, boolean extend) {
+        if (ic == null) {
+            return false;
+        }
+        if (!extend) {
+            ic.clearMetaKeyStates(KeyEvent.META_SHIFT_ON
+                    | KeyEvent.META_SHIFT_LEFT_ON | KeyEvent.META_SHIFT_RIGHT_ON);
+        }
+        int meta = extend ? KeyEvent.META_SHIFT_ON : 0;
+        long now = android.os.SystemClock.uptimeMillis();
+        ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta));
+        ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta));
+        return true;
     }
 
     void handleSymbolInput(char asciiSymbol) {

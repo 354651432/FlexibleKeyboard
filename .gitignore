@@ -1,3 +1,29 @@
 .idea/
 .gradle
 app/build
+build/
+*.apk
+*.apk.idsig
+build_log*.txt
+build_out*.txt
+# 临时探测/调试产物
+/build_status.txt
+/check.txt
+/res_check.txt
+/ui.xml
+/ui*.xml
+tools/ciku_*.log
+tools/ciku_tree.json
+__pycache__/
+*.pyc
+tools/*.log
+local.properties
+# 调试截图不入库
+/*.jpg
+/*.png
+/*_small.jpg
+# 词典原始语料体积太大，不入库；只保留可再生词典用的两个白名单源
+tools/dictsrc/*
+!tools/dictsrc/words_alpha.txt
+!tools/dictsrc/en_50k.txt
+tools/backup/

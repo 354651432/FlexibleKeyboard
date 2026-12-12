@@ -1023,6 +1023,16 @@ final class ImeEngine {
     /**
      * 英文提示词查询：统一返回小写提示词，优先精确匹配，其次高频前缀，再其次轻量容错匹配
      */
+    /** 编码是否只由字母组成（用于判断能不能做拼写容错匹配） */
+    private static boolean isLettersOnly(String q) {
+        for (int i = 0; i < q.length(); i++) {
+            if (!Character.isLetter(q.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     List<Candidate> queryEnglish(String raw) {
         ensureLoaded();
         String q = raw.toLowerCase(Locale.ROOT);
@@ -1046,7 +1056,9 @@ final class ImeEngine {
         }
 
         // 若前缀命中过少，补充轻量拼写容错（编辑距离 <= 1）
-        if (out.size() < 6 && q.length() >= 3) {
+        // 注意：编码里带非字母字符（` ' - 等）时不做容错匹配，否则会把 `don\`` 猜成 `don`，
+        // 上屏时候选把用户敲的字符吞掉
+        if (isLettersOnly(q) && out.size() < 6 && q.length() >= 3) {
             for (EnEntry e : mEnWords) {
                 if (Math.abs(e.word.length() - q.length()) <= 1
                         && e.word.charAt(0) == q.charAt(0)
