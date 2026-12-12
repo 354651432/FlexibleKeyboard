@@ -797,8 +797,9 @@ public class SogouImeService extends InputMethodService {
             if (cur.length() % 2 == 1 && mEngine.canAppendSemicolonShuangpin(cur)) {
                 appendComposingChar(';');
             } else if (cur.length() % 2 == 0) {
+                // 零声母 ing：严格按微软双拼用 o + ; （ying）
                 appendComposingChar('o');
-                appendComposingChar('y');
+                appendComposingChar(';');
             } else {
                 appendComposingChar(';');
             }

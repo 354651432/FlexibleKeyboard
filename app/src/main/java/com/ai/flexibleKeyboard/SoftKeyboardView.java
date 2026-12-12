@@ -154,7 +154,7 @@ final class SoftKeyboardView extends View {
         if (ime.mKeyboardLayoutMode == 0) {
             // Row 1: Q..P
             String[] r1 = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
-            String[] h1 = {"iu", "ia/ua", "e", "uan/er", "ue", "uai/ing", "sh/u", "ch/i", "o/uo", "un"};
+            String[] h1 = {"iu", "ia/ua", "e", "uan/er", "üe", "uai/ü", "sh/u", "ch/i", "o/uo", "un/ün"};
             addUniformRow(r1, h1, 0, width, padX, padTop, gapX, rowH);
 
             // Row 2: A..L + 专用 ing 键（两侧微缩）

@@ -52,7 +52,12 @@ final class ImeEngine {
     private final List<EnEntry> mEnWords = new ArrayList<>();
     private final Map<String, EnEntry> mEnLookup = new HashMap<>();
 
-    /** 微软双拼韵母键 -> 候选韵母数组 */
+    /**
+     * 微软双拼韵母键 -> 候选韵母数组（严格按微软双拼方案）。
+     *
+     * <p>要点：ing 只在 {@code ;} 键；{@code y} 是 uai / ü（不是 ing）；{@code v} 作声母是 zh，
+     * 作韵母是 ui；ü 系列记作 v/ve/van/vn（需按声母再转换，词库里 ü 写作 v）。
+     */
     private static final Map<Character, String[]> MS_FINALS = new HashMap<>();
     static {
         MS_FINALS.put('a', new String[]{"a"});
@@ -70,18 +75,57 @@ final class ImeEngine {
         MS_FINALS.put('m', new String[]{"ian"});
         MS_FINALS.put('n', new String[]{"in"});
         MS_FINALS.put('o', new String[]{"o", "uo"});
-        MS_FINALS.put('p', new String[]{"un"});
+        MS_FINALS.put('p', new String[]{"un", "vn"});
         MS_FINALS.put('q', new String[]{"iu"});
-        MS_FINALS.put('r', new String[]{"uan", "er"});
+        MS_FINALS.put('r', new String[]{"uan", "er", "van"});
         MS_FINALS.put('s', new String[]{"ong", "iong"});
-        MS_FINALS.put('t', new String[]{"ue", "ve"});
+        MS_FINALS.put('t', new String[]{"ve"});
         MS_FINALS.put('u', new String[]{"u"});
-        MS_FINALS.put('v', new String[]{"ui", "v"});
+        MS_FINALS.put('v', new String[]{"ui"});
         MS_FINALS.put('w', new String[]{"ia", "ua"});
         MS_FINALS.put('x', new String[]{"ie"});
-        MS_FINALS.put('y', new String[]{"uai", "ing"});
+        MS_FINALS.put('y', new String[]{"uai", "v"});
         MS_FINALS.put(';', new String[]{"ing"});
         MS_FINALS.put('z', new String[]{"ei"});
+    }
+
+    /** 零声母（o + 韵母键）对应的独立音节；ü 系列统一写作 yu/yue/yuan/yun */
+    private static final Map<String, String> ZERO_INITIAL_SYLLABLE = new HashMap<>();
+    static {
+        ZERO_INITIAL_SYLLABLE.put("a", "a");
+        ZERO_INITIAL_SYLLABLE.put("o", "o");
+        ZERO_INITIAL_SYLLABLE.put("e", "e");
+        ZERO_INITIAL_SYLLABLE.put("i", "yi");
+        ZERO_INITIAL_SYLLABLE.put("u", "wu");
+        ZERO_INITIAL_SYLLABLE.put("v", "yu");
+        ZERO_INITIAL_SYLLABLE.put("ai", "ai");
+        ZERO_INITIAL_SYLLABLE.put("ei", "ei");
+        ZERO_INITIAL_SYLLABLE.put("ao", "ao");
+        ZERO_INITIAL_SYLLABLE.put("ou", "ou");
+        ZERO_INITIAL_SYLLABLE.put("an", "an");
+        ZERO_INITIAL_SYLLABLE.put("en", "en");
+        ZERO_INITIAL_SYLLABLE.put("ang", "ang");
+        ZERO_INITIAL_SYLLABLE.put("eng", "eng");
+        ZERO_INITIAL_SYLLABLE.put("er", "er");
+        ZERO_INITIAL_SYLLABLE.put("ia", "ya");
+        ZERO_INITIAL_SYLLABLE.put("ie", "ye");
+        ZERO_INITIAL_SYLLABLE.put("iao", "yao");
+        ZERO_INITIAL_SYLLABLE.put("iu", "you");
+        ZERO_INITIAL_SYLLABLE.put("ian", "yan");
+        ZERO_INITIAL_SYLLABLE.put("in", "yin");
+        ZERO_INITIAL_SYLLABLE.put("iang", "yang");
+        ZERO_INITIAL_SYLLABLE.put("ing", "ying");
+        ZERO_INITIAL_SYLLABLE.put("iong", "yong");
+        ZERO_INITIAL_SYLLABLE.put("ua", "wa");
+        ZERO_INITIAL_SYLLABLE.put("uo", "wo");
+        ZERO_INITIAL_SYLLABLE.put("uai", "wai");
+        ZERO_INITIAL_SYLLABLE.put("ui", "wei");
+        ZERO_INITIAL_SYLLABLE.put("uan", "wan");
+        ZERO_INITIAL_SYLLABLE.put("un", "wen");
+        ZERO_INITIAL_SYLLABLE.put("uang", "wang");
+        ZERO_INITIAL_SYLLABLE.put("ve", "yue");
+        ZERO_INITIAL_SYLLABLE.put("van", "yuan");
+        ZERO_INITIAL_SYLLABLE.put("vn", "yun");
     }
 
     synchronized void ensureLoaded() {
@@ -125,45 +169,28 @@ final class ImeEngine {
     List<String> decodePair(char c1, char c2) {
         c1 = Character.toLowerCase(c1);
         c2 = Character.toLowerCase(c2);
-        List<String> out = new ArrayList<>(2);
+        List<String> out = new ArrayList<>(3);
 
-        // 1. 微软双拼零声母规则：o + 韵母键
+        // 1. 零声母：严格按微软双拼，只有 o + 韵母键这一种写法
+        //    （不再兼容 aa/ee/ai/an/ao/ei/en/er 这类自然码写法）
         if (c1 == 'o') {
-            String[] finals = MS_FINALS.get(c2);
-            if (finals != null) {
-                for (String f : finals) {
-                    if (mValidPinyins.contains(f)) {
-                        out.add(f);
+            String[] zeroFinals = MS_FINALS.get(c2);
+            if (zeroFinals != null) {
+                for (String f : zeroFinals) {
+                    String syl = ZERO_INITIAL_SYLLABLE.get(f);
+                    if (syl != null && mValidPinyins.contains(syl) && !out.contains(syl)) {
+                        out.add(syl);
                     }
                 }
             }
-            if (c2 == 'u' && mValidPinyins.contains("ou") && !out.contains("ou")) {
-                out.add("ou");
-            }
             return out;
         }
 
-        // 兼容自然零声母双拼输入：aa->a, ee->e, ai->ai, an->an, ao->ao, ei->ei, en->en, er->er
+        // 2. 声母 + 韵母
+        //    a / e 不是声母（零声母一律 o + 韵母键），避免 ai / ao / ei 这类自然码写法漏进来
         if (c1 == 'a' || c1 == 'e') {
-            String direct = "" + c1 + c2;
-            if (c1 == c2) {
-                String single = String.valueOf(c1);
-                if (mValidPinyins.contains(single)) {
-                    out.add(single);
-                }
-            } else if (mValidPinyins.contains(direct)) {
-                out.add(direct);
-            }
-            if (c1 == 'a' && c2 == 'h' && mValidPinyins.contains("ang")) {
-                out.add("ang");
-            }
-            if (c1 == 'e' && c2 == 'g' && mValidPinyins.contains("eng")) {
-                out.add("eng");
-            }
             return out;
         }
-
-        // 2. 普通声母 + 韵母
         String initial;
         if (c1 == 'v') {
             initial = "zh";
@@ -182,15 +209,34 @@ final class ImeEngine {
             return out;
         }
         for (String f : finals) {
-            String py = initial + f;
-            if (mValidPinyins.contains(py)) {
+            String py = buildSyllable(initial, f);
+            if (py != null && mValidPinyins.contains(py) && !out.contains(py)) {
                 out.add(py);
-            } else if (f.equals("ve") && mValidPinyins.contains(initial + "ue")) {
-                // 兼容 j/q/x/y/n/l + t -> jue/que/xue/yue/nue/lue
-                out.add(initial + "ue");
             }
         }
         return out;
+    }
+
+    /**
+     * 把「声母 + 韵母（ü 记作 v）」拼成词库里的合法全拼写法。
+     *
+     * <ul>
+     *   <li>j / q / x / y + ü 系列：yu、jue、quan、xun（ü 写作 u）</li>
+     *   <li>n / l + ü 系列：nv、lv、nve、lve（词库沿用 v 记法）</li>
+     *   <li>其余声母不能跟 ü 相拼，返回 null</li>
+     * </ul>
+     */
+    private String buildSyllable(String initial, String finalRaw) {
+        if (finalRaw.indexOf('v') >= 0) {
+            if ("j".equals(initial) || "q".equals(initial) || "x".equals(initial) || "y".equals(initial)) {
+                return initial + finalRaw.replace('v', 'u');
+            }
+            if ("n".equals(initial) || "l".equals(initial)) {
+                return initial + finalRaw;
+            }
+            return null;
+        }
+        return initial + finalRaw;
     }
 
     /**

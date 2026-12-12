@@ -49,3 +49,32 @@ powershell -ExecutionPolicy Bypass -File build_apk.ps1
 | Space | 中文上屏第 1 候选；英文上屏当前词 + 空格 |
 | Esc | 清空编码 |
 | 状态栏 ⇄ | 调起系统输入法选择器 |
+
+## 双拼键位（严格微软双拼）
+
+| 键 | 韵母 | 键 | 韵母 |
+| --- | --- | --- | --- |
+| Q | iu | A | a |
+| W | ia / ua | S | ong / iong |
+| E | e | D | iang / uang |
+| R | uan / er / üan | F | en |
+| T | üe | G | eng |
+| Y | uai / ü | H | ang |
+| U | u（声母 sh） | J | an |
+| I | i（声母 ch） | K | ao |
+| O | o / uo（零声母） | L | ai |
+| P | un / ün | ; | ing |
+| Z | ei | V | ui（声母 zh） |
+| X | ie | B | ou |
+| C | iao | N | in |
+| M | ian | | |
+
+- **零声母**一律 `O + 韵母键`：安=OJ、爱=OL、应=O;、雨=OY、月=OT、云=OP
+- **ing 只在 `;` 键**（软键盘 L 右侧的专用 ing 键等价于 `;`）；`y` 键是 uai / ü，不产生 ing
+- `ü` 在 `y` 键：`nv`/`lv` 打 n+y / l+y，`ju/jue/juan/jun` 打 j+y / j+t / j+r / j+p
+
+## 词库导入
+
+「词库」卡片支持两种文件：`.scel` 细胞词库，或
+[Sougou_dict_spider](https://github.com/StuPeter/Sougou_dict_spider) 爬虫合并出的 `.txt`（每行 `'ni'hao 你好`）。
+详见 [DICTIONARY.md](DICTIONARY.md)。

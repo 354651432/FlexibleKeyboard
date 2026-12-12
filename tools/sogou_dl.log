@@ -1,0 +1,76 @@
+[21:28:19] === start (probe=True) ===
+[21:28:20] 大类 城市信息(167) 小类 41 个
+[21:28:21]   小类 北京               8 页 -> https://pinyin.sogou.com/dict/cate/index/180
+[21:28:21]   小类 上海               4 页 -> https://pinyin.sogou.com/dict/cate/index/306
+[21:28:21]   小类 天津               2 页 -> https://pinyin.sogou.com/dict/cate/index/324
+[21:28:21]   小类 重庆               6 页 -> https://pinyin.sogou.com/dict/cate/index/354
+[21:28:21]   小类 安徽               9 页 -> https://pinyin.sogou.com/dict/cate/index/168
+[21:28:25]   小类 澳门               1 页 -> https://pinyin.sogou.com/dict/cate/index/174
+[21:28:25]   小类 福建               7 页 -> https://pinyin.sogou.com/dict/cate/index/186
+[21:28:25]   小类 甘肃               6 页 -> https://pinyin.sogou.com/dict/cate/index/192
+[21:28:25]   小类 广东               21 页 -> https://pinyin.sogou.com/dict/cate/index/198
+[21:28:25]   小类 广西               8 页 -> https://pinyin.sogou.com/dict/cate/index/204
+[21:28:25]   小类 贵州               6 页 -> https://pinyin.sogou.com/dict/cate/index/210
+[21:28:25]   小类 海南               2 页 -> https://pinyin.sogou.com/dict/cate/index/216
+[21:28:25]   小类 河北               11 页 -> https://pinyin.sogou.com/dict/cate/index/222
+[21:28:25]   小类 河南               11 页 -> https://pinyin.sogou.com/dict/cate/index/228
+[21:28:25]   小类 黑龙江              6 页 -> https://pinyin.sogou.com/dict/cate/index/234
+[21:28:26]   小类 湖北               11 页 -> https://pinyin.sogou.com/dict/cate/index/240
+[21:28:26]   小类 湖南               9 页 -> https://pinyin.sogou.com/dict/cate/index/246
+[21:28:26]   小类 吉林               4 页 -> https://pinyin.sogou.com/dict/cate/index/252
+[21:28:26]   小类 江苏               14 页 -> https://pinyin.sogou.com/dict/cate/index/258
+[21:28:26]   小类 江西               8 页 -> https://pinyin.sogou.com/dict/cate/index/264
+[21:28:26]   小类 辽宁               8 页 -> https://pinyin.sogou.com/dict/cate/index/270
+[21:28:26]   小类 内蒙古              9 页 -> https://pinyin.sogou.com/dict/cate/index/276
+[21:28:26]   小类 宁夏               2 页 -> https://pinyin.sogou.com/dict/cate/index/554
+[21:28:26]   小类 青海               2 页 -> https://pinyin.sogou.com/dict/cate/index/282
+[21:28:26]   小类 山东               14 页 -> https://pinyin.sogou.com/dict/cate/index/288
+[21:28:26]   小类 山西               8 页 -> https://pinyin.sogou.com/dict/cate/index/294
+[21:28:26]   小类 陕西               6 页 -> https://pinyin.sogou.com/dict/cate/index/300
+[21:28:27]   小类 四川               12 页 -> https://pinyin.sogou.com/dict/cate/index/312
+[21:28:27]   小类 台湾               3 页 -> https://pinyin.sogou.com/dict/cate/index/318
+[21:28:27]   小类 香港               1 页 -> https://pinyin.sogou.com/dict/cate/index/330
+[21:28:27]   小类 新疆               4 页 -> https://pinyin.sogou.com/dict/cate/index/336
+[21:28:27]   小类 西藏               2 页 -> https://pinyin.sogou.com/dict/cate/index/555
+[21:28:27]   小类 云南               8 页 -> https://pinyin.sogou.com/dict/cate/index/342
+[21:28:27]   小类 浙江               21 页 -> https://pinyin.sogou.com/dict/cate/index/348
+[21:28:27]   小类 全国               9 页 -> https://pinyin.sogou.com/dict/cate/index/360
+[21:28:27]   小类 国外地名             4 页 -> https://pinyin.sogou.com/dict/cate/index/366
+[21:28:27]   小类 行政区划地名(14)       2 页 -> https://pinyin.sogou.com/dict/cate/index/361
+[21:28:28]   小类 道路交通地名(5)        1 页 -> https://pinyin.sogou.com/dict/cate/index/362
+[21:28:28]   小类 单位机构名(50)        5 页 -> https://pinyin.sogou.com/dict/cate/index/363
+[21:28:28]   小类 风景名胜(2)          1 页 -> https://pinyin.sogou.com/dict/cate/index/364
+[21:28:28]   小类 其他(10)           1 页 -> https://pinyin.sogou.com/dict/cate/index/600
+[21:28:28] 大类 生活百科(389) 小类 13 个
+[21:28:28]   小类 理财(47)           5 页 -> https://pinyin.sogou.com/dict/cate/index/390
+[21:28:28]   小类 家居装饰(75)         8 页 -> https://pinyin.sogou.com/dict/cate/index/393
+[21:28:28]   小类 家用电器(29)         3 页 -> https://pinyin.sogou.com/dict/cate/index/394
+[21:28:28]   小类 美容护肤(53)         6 页 -> https://pinyin.sogou.com/dict/cate/index/395
+[21:28:28]   小类 习俗(14)           2 页 -> https://pinyin.sogou.com/dict/cate/index/396
+[21:28:28]   小类 服饰(67)           7 页 -> https://pinyin.sogou.com/dict/cate/index/397
+[21:28:28]   小类 礼品(19)           2 页 -> https://pinyin.sogou.com/dict/cate/index/398
+[21:28:28]   小类 旅游(33)           4 页 -> https://pinyin.sogou.com/dict/cate/index/399
+[21:28:29]   小类 日常(189)          19 页 -> https://pinyin.sogou.com/dict/cate/index/400
+[21:28:29]   小类 办公文教(93)         10 页 -> https://pinyin.sogou.com/dict/cate/index/401
+[21:28:29]   小类 饮食(137)          14 页 -> https://pinyin.sogou.com/dict/cate/index/402
+[21:28:29]   小类 美发(7)            1 页 -> https://pinyin.sogou.com/dict/cate/index/551
+[21:28:29]   小类 其他(89)           9 页 -> https://pinyin.sogou.com/dict/cate/index/650
+[21:28:30] 大类 自然科学(1) 小类 9 个
+[21:28:30]   小类 数学(22)           3 页 -> https://pinyin.sogou.com/dict/cate/index/2
+[21:28:30]   小类 物理(32)           4 页 -> https://pinyin.sogou.com/dict/cate/index/3
+[21:28:30]   小类 化学(30)           3 页 -> https://pinyin.sogou.com/dict/cate/index/13
+[21:28:30]   小类 生物(120)          12 页 -> https://pinyin.sogou.com/dict/cate/index/14
+[21:28:38] === start (probe=False) ===
+[21:28:39] 大类 城市信息(167) 小类 41 个
+[21:28:48]   小类 北京               8 页, 累计 78 个词库
+[21:28:48]   小类 上海               4 页, 累计 118 个词库
+[21:28:49]   小类 天津               2 页, 累计 137 个词库
+[21:28:54]   小类 重庆               6 页, 累计 188 个词库
+[21:28:59]   小类 安徽               9 页, 累计 277 个词库
+[21:28:59]   小类 澳门               1 页, 累计 282 个词库
+[21:29:04]   小类 福建               7 页, 累计 350 个词库
+[21:29:09]   小类 甘肃               6 页, 累计 402 个词库
+[21:29:15]   小类 广东               21 页, 累计 610 个词库
+[21:29:20]   小类 广西               8 页, 累计 689 个词库
+[21:29:25]   小类 贵州               6 页, 累计 740 个词库
+[21:29:26]   小类 海南               2 页, 累计 757 个词库

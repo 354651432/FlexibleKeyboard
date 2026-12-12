@@ -10,6 +10,10 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,6 +59,32 @@ final class ScelImporter {
         if (entries.isEmpty()) {
             throw new IOException("未能从该文件解析出词条，可能不是搜狗 .scel 词库");
         }
+        return merge(context, entries);
+    }
+
+    /**
+     * 统一入口：自动识别 .scel（二进制）与该仓库爬虫产出的文本词库。
+     *
+     * <p>文本词库格式（Scel2Txt.py / Mergetxt.py 的输出，每行一条）：
+     * <pre>'ni'hao 你好</pre>
+     * 也兼容「词 拼音」顺序、逗号/制表符分隔、UTF-8 与 GBK 编码。
+     */
+    static int importAny(Context context, Uri uri) throws IOException {
+        byte[] data = readAll(context, uri);
+        boolean isScel = data.length > WORD_TABLE_START
+                && (data[PINYIN_TABLE_START] & 0xFF) == 0x9D
+                && (data[PINYIN_TABLE_START + 1] & 0xFF) == 0x01;
+        List<String[]> entries = isScel ? parse(data) : parseTxt(decodeText(data));
+        if (entries.isEmpty()) {
+            throw new IOException(isScel
+                    ? "未能从该 .scel 解析出词条"
+                    : "未能从该文本词库解析出词条（期望每行形如 'ni'hao 你好）");
+        }
+        return merge(context, entries);
+    }
+
+    /** 把解析结果并入用户词库，返回新增条数 */
+    private static int merge(Context context, List<String[]> entries) throws IOException {
         Map<String, String> merged = new LinkedHashMap<>();
         File target = userDictFile(context);
         if (target.exists()) {
@@ -239,5 +269,137 @@ final class ScelImporter {
             }
         }
         return out;
+    }
+
+    // ------------------------------------------------- 文本词库（爬虫产出）解析
+
+    /** 严格 UTF-8 → GBK 回退，兼容 Windows 下爬虫脚本写出的文件 */
+    private static String decodeText(byte[] d) {
+        if (d.length >= 3 && (d[0] & 0xFF) == 0xEF && (d[1] & 0xFF) == 0xBB && (d[2] & 0xFF) == 0xBF) {
+            return new String(d, 3, d.length - 3, Charset.forName("UTF-8"));
+        }
+        try {
+            return Charset.forName("UTF-8").newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(d)).toString();
+        } catch (CharacterCodingException ignored) {
+        }
+        try {
+            return new String(d, Charset.forName("GBK"));
+        } catch (Exception ignored) {
+            return new String(d, Charset.forName("UTF-8"));
+        }
+    }
+
+    /**
+     * 解析 {@code 'ni'hao 你好} 这类文本词库。
+     *
+     * <p>兼容：拼音在前 / 词在前、空格或制表符分隔、行首 # 注释、ü 写作 ü 或 v。
+     * 只收「音节数 == 字数」的词条，与内置词库的约束保持一致。
+     */
+    static List<String[]> parseTxt(String text) {
+        List<String[]> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) {
+            return out;
+        }
+        for (String rawLine : text.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            int sp = -1;
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (c == ' ' || c == '\t' || c == ',' || c == '\u3000') {
+                    sp = i;
+                    break;
+                }
+            }
+            if (sp <= 0) {
+                continue;
+            }
+            String first = line.substring(0, sp).trim();
+            String second = line.substring(sp + 1).trim();
+            if (first.isEmpty() || second.isEmpty()) {
+                continue;
+            }
+            String pinyin;
+            String word;
+            if (looksLikePinyin(first)) {
+                pinyin = normalizePinyin(first);
+                word = second;
+            } else if (looksLikePinyin(second)) {
+                word = first;
+                pinyin = normalizePinyin(second);
+            } else {
+                continue;
+            }
+            if (word.isEmpty() || pinyin.isEmpty()) {
+                continue;
+            }
+            for (int i = 0; i < word.length(); i++) {
+                if (Character.isWhitespace(word.charAt(i))) {
+                    word = "";
+                    break;
+                }
+            }
+            if (word.isEmpty() || pinyin.split("'").length != word.length()) {
+                continue;
+            }
+            int freq = Math.max(700, 3000 - (out.size() / 20));
+            out.add(new String[]{word, pinyin, String.valueOf(freq)});
+            if (out.size() >= MAX_ENTRIES) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    private static boolean looksLikePinyin(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        int letters = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\'' || c == ';' || c == 'ü') {
+                continue;
+            }
+            if (c >= 'a' && c <= 'z') {
+                letters++;
+                continue;
+            }
+            if (c >= 'A' && c <= 'Z') {
+                letters++;
+                continue;
+            }
+            return false;
+        }
+        return letters > 0;
+    }
+
+    /** 规整拼音：统一小写、ü→v（与词库一致）、压缩多余分隔符 */
+    private static String normalizePinyin(String s) {
+        String t = s.replace('\u2019', '\'').replace('ü', 'v').replace('Ü', 'v')
+                .replace('Ü', 'V').toLowerCase(java.util.Locale.ROOT);
+        StringBuilder sb = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '\'') {
+                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\'') {
+                    sb.append('\'');
+                }
+            } else if ((c >= 'a' && c <= 'z') || c == ';') {
+                sb.append(c);
+            }
+        }
+        while (sb.length() > 0 && sb.charAt(0) == '\'') {
+            sb.deleteCharAt(0);
+        }
+        while (sb.length() > 0 && sb.charAt(sb.length() - 1) == '\'') {
+            sb.setLength(sb.length() - 1);
+        }
+        return sb.toString();
     }
 }

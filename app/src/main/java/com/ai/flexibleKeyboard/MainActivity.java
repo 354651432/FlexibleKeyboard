@@ -157,6 +157,7 @@ public class MainActivity extends Activity {
 
         TextView dictInfo = new TextView(this);
         dictInfo.setText("内置：res/raw/zh_dict.gz（单字+词）、en_dict.gz、next_suggest.gz\n"
+                + "可导入：搜狗 .scel 细胞词库，或 Sougou_dict_spider 爬虫输出的合并 txt（每行 'ni'hao 你好）\n"
                 + "词条来源见工程根目录 DICTIONARY.md，任何词库都可由脚本重新生成");
         dictInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         dictInfo.setTextColor(COLOR_TEXT_MUTED);
@@ -176,7 +177,7 @@ public class MainActivity extends Activity {
         dictBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         dictBtnRow.setPadding(0, actDp(10), 0, 0);
 
-        Button importBtn = createActionButton("导入搜狗词库 (.scel)", 0xFF334155, Color.WHITE);
+        Button importBtn = createActionButton("导入词库 (.scel / .txt)", 0xFF334155, Color.WHITE);
         importBtn.setOnClickListener(v -> pickScelFile());
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ibLp.rightMargin = actDp(8);
@@ -243,22 +244,22 @@ public class MainActivity extends Activity {
         keymapCard.addView(createSectionTitle("微软双拼方案键位图"));
 
         TextView kmHint = new TextView(this);
-        kmHint.setText("声母：zh→V  ch→I  sh→U  其余声母同字母；零声母：O + 韵母键（兼容 aa/ee/ai/an/ao/ei/en/er）");
+        kmHint.setText("声母：zh→V  ch→I  sh→U  其余声母同字母；零声母：O + 韵母键（安=OJ 爱=OL 应=O;）");
         kmHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         kmHint.setTextColor(COLOR_TEXT_MUTED);
         kmHint.setPadding(0, actDp(4), 0, actDp(8));
         keymapCard.addView(kmHint);
 
         addKeymapRow(keymapCard, new String[][]{
-                {"Q", "iu"}, {"W", "ia/ua"}, {"E", "e"}, {"R", "uan/er"}, {"T", "ue/ve"},
-                {"Y", "uai/ing"}, {"U", "sh/u"}, {"I", "ch/i"}, {"O", "零/o/uo"}, {"P", "un"}
+                {"Q", "iu"}, {"W", "ia/ua"}, {"E", "e"}, {"R", "uan/er/üan"}, {"T", "üe"},
+                {"Y", "uai/ü"}, {"U", "sh/u"}, {"I", "ch/i"}, {"O", "零/o/uo"}, {"P", "un/ün"}
         });
         addKeymapRow(keymapCard, new String[][]{
                 {"A", "a"}, {"S", "ong/iong"}, {"D", "iang/uang"}, {"F", "en"}, {"G", "eng"},
                 {"H", "ang"}, {"J", "an"}, {"K", "ao"}, {"L", "ai"}, {";", "ing"}
         });
         addKeymapRow(keymapCard, new String[][]{
-                {"Z", "ei"}, {"X", "ie"}, {"C", "iao"}, {"V", "zh/ui/ü"},
+                {"Z", "ei"}, {"X", "ie"}, {"C", "iao"}, {"V", "zh声母/ui韵母"},
                 {"B", "ou"}, {"N", "in"}, {"M", "ian"}
         });
 
@@ -424,7 +425,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String msg;
             try {
-                int added = ScelImporter.importFrom(this, uri);
+                int added = ScelImporter.importAny(this, uri);
                 int total = ScelImporter.countUserDict(this);
                 msg = (added > 0 ? "导入成功，新增 " + added + " 条" : "词条已存在，无新增")
                         + "；当前导入词库共 " + total + " 条。重启输入法（或重新聚焦输入框）后生效。";
@@ -443,7 +444,7 @@ public class MainActivity extends Activity {
         int n = ScelImporter.countUserDict(this);
         String base = n > 0
                 ? "已导入搜狗词库 " + n + " 条（存放于应用私有目录，不上传、不随包分发）"
-                : "尚未导入搜狗词库：可从搜狗输入法官网下载任意 .scel 细胞词库后在此导入";
+                : "尚未导入外部词库：可导入任意 .scel 细胞词库，或 Sougou_dict_spider 爬虫合并出的 txt";
         mDictStatusText.setText(extra == null ? base : base + "\n" + extra);
     }
 }

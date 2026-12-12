@@ -32,7 +32,7 @@ final class ImeTheme {
 
     // 尺寸
     static final int KEY_ROW_HEIGHT_DP = 48;
-    static final int STATUS_HEIGHT_DP = 32;
+    static final int STATUS_HEIGHT_DP = 38;
     static final int CANDIDATE_HEIGHT_DP = 42;
     /** 状态栏宽度占系统窗口宽度的比例 */
     static final float STATUS_BAR_WIDTH_RATIO = 0.2f;

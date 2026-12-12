@@ -65,6 +65,28 @@ https://fastly.jsdelivr.net/gh/hermitdave/FrequencyWords@master/content/2018/en/
 
 已验证：`tools/make_test_scel.py` 合成样本经 `tools/sceltest` 的 JVM 用例解析，词与拼音均正确还原。
 
+**也能**：导入 [StuPeter/Sougou_dict_spider](https://github.com/StuPeter/Sougou_dict_spider) 爬取合并出的文本词库。
+
+该仓库本身只是爬虫（MIT），不含词库数据，需要你自己跑一遍产出词条：
+
+```powershell
+git clone https://github.com/StuPeter/Sougou_dict_spider
+pip install -r Sougou_dict_spider\requirements.txt
+python Sougou_dict_spider\main.py        # 改好 main.py 里的 SavePath / txtSavePath 再跑，下载 + scel2txt
+python Sougou_dict_spider\Mergetxt.py    # 把分类目录合并成一个 txt
+```
+
+产物每行形如 `'ni'hao 你好`（`Scel2Txt.py` 的 `py + " " + word`）。把它拷进手机，在
+「词库」卡片 → **导入词库 (.scel / .txt)** 里选中即可，解析后写入 `files/user_dict.tsv.gz`。
+
+解析实现见 `ScelImporter.importAny()`：
+
+- 自动识别二进制 `.scel`（`0x1540` 处 `0x9D 0x01` 魔数）与文本词库，二选一解析
+- 文本格式兼容：拼音在前/词在前、空格/制表符/逗号分隔、`#` 注释、UTF-8（含 BOM）与 GBK
+- `ü` 统一按 `v` 归一（`lü` → `lv`），并只收「音节数 == 字数」的词条，与内置词库约束一致
+
+JVM 用例：`tools/dpstest/com/ai/flexibleKeyboard/TxtDictTest.java`（`parseTxt` 过滤与归一）。
+
 ## 4. 相关文件
 
 - `tools/build_dict.py` 词库生成（中文/英文）

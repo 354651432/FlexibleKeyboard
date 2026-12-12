@@ -152,17 +152,18 @@ final class StatusCandidateBarView extends LinearLayout {
                 LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
         topRow.addView(statusScroll, new LayoutParams(statusBarWidthPx, dp(STATUS_HEIGHT_DP)));
 
-        // 标签后的提示词：编码 · 双拼解码拼音，占满剩余宽度，始终可见
+        // 标签后的提示词：编码 · 双拼解码拼音。宽度按内容走（不撑满整行），过长才省略
         mComposingPreview = new TextView(context);
-        mComposingPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        mComposingPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         mComposingPreview.setTextColor(COLOR_ACCENT_BLUE);
         mComposingPreview.setSingleLine(true);
         mComposingPreview.setEllipsize(TextUtils.TruncateAt.END);
         mComposingPreview.setGravity(Gravity.CENTER_VERTICAL);
+        mComposingPreview.setMaxWidth(dp(170));
         LinearLayout.LayoutParams prevLp = new LayoutParams(
-                0, LayoutParams.MATCH_PARENT, 1f);
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         prevLp.leftMargin = dp(6);
-        prevLp.rightMargin = dp(4);
+        prevLp.rightMargin = dp(6);
         topRow.addView(mComposingPreview, prevLp);
 
         mTabBtn = createPill(context, "↹", 0xFFE8F0FE, COLOR_ACCENT_BLUE);
@@ -182,7 +183,8 @@ final class StatusCandidateBarView extends LinearLayout {
         mSwitchImeBtn.setOnClickListener(v -> ime.showSystemImePicker());
         topRow.addView(mSwitchImeBtn);
 
-        addView(topRow, new LayoutParams(LayoutParams.MATCH_PARENT, dp(STATUS_HEIGHT_DP)));
+        // 整行按内容收窄（wrap_content），只有标签条本身是 20% 宽，不会再把状态栏拉成整条
+        addView(topRow, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(STATUS_HEIGHT_DP)));
 
         // 分隔线跟随状态条宽度，保持“短状态栏”的视觉
         mMidLine = new View(context);
@@ -239,14 +241,17 @@ final class StatusCandidateBarView extends LinearLayout {
     private TextView createPill(Context ctx, String text, int bgColor, int fgColor) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setTextColor(fgColor);
-        tv.setPadding(dp(6), dp(2), dp(6), dp(2));
+        // 加大点击热区：内边距 + 最小宽高，避免图标太小点不中
+        tv.setPadding(dp(9), dp(5), dp(9), dp(5));
+        tv.setMinWidth(dp(34));
+        tv.setMinHeight(dp(30));
         tv.setGravity(Gravity.CENTER);
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(bgColor);
-        gd.setCornerRadius(dp(10));
+        gd.setCornerRadius(dp(13));
         tv.setBackground(gd);
         return tv;
     }
@@ -260,11 +265,12 @@ final class StatusCandidateBarView extends LinearLayout {
     private TextView createNavBtn(Context ctx, String label) {
         TextView tv = new TextView(ctx);
         tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
-        tv.setMinWidth(dp(28));
-        tv.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tv.setMinWidth(dp(34));
+        tv.setMinHeight(dp(34));
+        tv.setPadding(dp(5), dp(5), dp(5), dp(5));
         return tv;
     }
 
