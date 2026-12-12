@@ -87,8 +87,27 @@ python Sougou_dict_spider\Mergetxt.py    # 把分类目录合并成一个 txt
 
 JVM 用例：`tools/dpstest/com/ai/flexibleKeyboard/TxtDictTest.java`（`parseTxt` 过滤与归一）。
 
-## 4. 相关文件
+## 4. 内置搜狗社区词库（sogou_dict.gz）
 
+来源：`https://github.com/zispace/ciku-ime-sogou`（搜狗词库 txt 集合，1.28 万个文件、约 306 MB）。
+本工程只取其中 38 个「官方推荐 / 大全 / 词汇 / 常用 / 综合 / 专业 / 术语」类词库（约 45 MB），转换、去重、
+按频度截取前 35 万条后打成 `app/src/main/res/raw/sogou_dict.gz`（约 4.5 MB），随 APK 分发，运行时由
+`ImeEngine.loadSogouDictFile()` 载入（与 `zh_dict.gz` 同一套解析，起步时在后台线程加载）。
+
+转换脚本：`tools/build_ciku.py`
+
+- `tools/ciku_tree.json`：仓库文件清单（GitHub Trees API 抓取一次即可）
+- 下载走 jsDelivr（`gcore.jsdelivr.net`）镜像，多线程，断点续传（已下过的文件跳过）
+- 原始行格式 `词 <TAB> 拼音(空格分隔) <TAB> 序号`，脚本转为 `词 <TAB> 拼'音 <TAB> 频度`
+- 只保留 `音节数 == 字数`、纯汉字、2~8 字的词条；`ü` 统一写作 `v`
+
+校验：`python tools/verify_sogou.py`（输出行数、坏行数、音节数、字长分布）。
+
+## 5. 相关文件
+
+- `tools/build_ciku.py` 搜狗社区词库下载 + 转换（生成 sogou_dict.gz）
+- `tools/verify_sogou.py` 搜狗词库校验
+- `tools/sogou_dl.py` 直连搜狗官网的并发 .scel 爬虫（备用方案，受站点限速影响较慢）
 - `tools/build_dict.py` 词库生成（中文/英文）
 - `tools/verify_dict.py` 词库校验
 - `tools/build_next.py` 联想词生成

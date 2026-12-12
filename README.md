@@ -18,13 +18,34 @@ app/src/main/java/com/ai/flexibleKeyboard/
   ExpandedCandidateView.java    展开候选网格
   SoftKeyboardView.java         自绘软键盘（第 2 行 l 后为专用 ing 键）
   ScelImporter.java             搜狗细胞词库 .scel 导入（本地解析，不随包分发）
+  PickHistoryDb.java            候选词调频记录（SQLite: files/picks.db）
   MainActivity.java             桌面入口：启用/切换输入法、输入测试、词库导入、键位表
 
 app/src/main/res/raw/
-  zh_dict.gz                    中文词库（词 / 拼音 / 频度）
+  zh_dict.gz                    中文基础词库（词 / 拼音 / 频度）
+  sogou_dict.gz                 内置搜狗社区词库（zispace/ciku-ime-sogou 转换，35 万条）
   en_dict.gz                    英文词库（词 / 频度）
   next_suggest.gz               下一词联想
 ```
+
+## 状态栏与候选
+
+- 状态栏只保留状态本身（中/。/⌨/◎）并整体靠右对齐，不再有底部候选行与分隔线；
+- 候选词统一在光标跟随候选窗里出现；只有在候选窗无法显示时，底部候选行才作为保底临时出现；
+- 长按「中」打开设置页，长按「⌨」调出系统输入法选择器。
+
+## 候选词动态调频（SQLite）
+
+每次上屏都会记录 `(双拼编码 → 词, 次数, 最近时间, 上次位次)` 到 `files/picks.db`，排序规则参考搜狗：
+
+1. 同一编码下**最近一次上屏的词直接置顶**（记忆上屏，14 天内有效）；
+2. 累计上屏次数越多加权越高（上限 4000，避免老词永久霸榜）；
+3. 近 7 天用过的词额外加权，越近越高；
+4. 其余候选保持原词频顺序（稳定排序，不会打乱词典次序）。
+
+## 键位提示随输入位次切换
+
+键盘右上角的小提示随编码长度动态切换：编码长度为**偶数**（第 1、3、5… 次按键）显示**声母**（含 `v=zh`、`o=零声母`），长度为**奇数**（第 2、4、6… 次）显示**韵母**（`iu/ia/ua/üe/uai/ü/…`）。
 
 词库格式、来源与许可见 [DICTIONARY.md](DICTIONARY.md)。**代码内不含任何词条**，换词库只需替换 raw 文件。
 

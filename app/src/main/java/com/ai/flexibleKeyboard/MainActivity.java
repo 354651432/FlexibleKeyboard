@@ -200,7 +200,11 @@ public class MainActivity extends Activity {
         testCard.addView(testTitle);
 
         mTestInput = new EditText(this);
-        mTestInput.setHint("点击此处测试：微软双拼整句(如 jntmtmqivfbuco)、英文小写提示、Tab补全默认词、Shift+Space切中英、1~9选词、-/=翻页、Enter原串上屏");
+        // 明确允许任意文本（含表情/emoji）：部分机型默认输入类型会过滤非 BMP 字符
+        mTestInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        mTestInput.setHint("点击此处测试：微软双拼整句(如 jntmtmqivfbuco)、英文小写提示、Tab补全默认词、Shift+Space切中英、1~9选词、-/=上下选行( - 上 · = 下 )、Enter原串上屏");
         mTestInput.setMinLines(3);
         mTestInput.setGravity(Gravity.TOP | Gravity.START);
         mTestInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
@@ -251,20 +255,28 @@ public class MainActivity extends Activity {
         keymapCard.addView(kmHint);
 
         addKeymapRow(keymapCard, new String[][]{
-                {"Q", "iu"}, {"W", "ia/ua"}, {"E", "e"}, {"R", "uan/er/üan"}, {"T", "üe"},
-                {"Y", "uai/ü"}, {"U", "sh/u"}, {"I", "ch/i"}, {"O", "零/o/uo"}, {"P", "un/ün"}
+                {"Q", "q / iu"}, {"W", "w / ia·ua"}, {"E", "e"}, {"R", "r / uan·er"}, {"T", "t / üe"},
+                {"Y", "y / uai·ü"}, {"U", "sh / u"}, {"I", "ch / i"}, {"O", "零 / o·uo"}, {"P", "p / un·ün"}
         });
         addKeymapRow(keymapCard, new String[][]{
-                {"A", "a"}, {"S", "ong/iong"}, {"D", "iang/uang"}, {"F", "en"}, {"G", "eng"},
-                {"H", "ang"}, {"J", "an"}, {"K", "ao"}, {"L", "ai"}, {";", "ing"}
+                {"A", "a"}, {"S", "s / ong·iong"}, {"D", "d / iang·uang"}, {"F", "f / en"}, {"G", "g / eng"},
+                {"H", "h / ang"}, {"J", "j / an"}, {"K", "k / ao"}, {"L", "l / ai"}, {";", "ing 韵母"}
         });
         addKeymapRow(keymapCard, new String[][]{
-                {"Z", "ei"}, {"X", "ie"}, {"C", "iao"}, {"V", "zh声母/ui韵母"},
-                {"B", "ou"}, {"N", "in"}, {"M", "ian"}
+                {"Z", "z / ei"}, {"X", "x / ie"}, {"C", "c / iao"}, {"V", "zh / ui"},
+                {"B", "b / ou"}, {"N", "n / in"}, {"M", "m / ian"}
         });
 
+        TextView keyboardHint = new TextView(this);
+        keyboardHint.setText("键盘提示随按键位次切换：第 1、3、5… 次按键（该打声母）显示「声母」，"
+                + "第 2、4、6… 次按键（该打韵母）只显示「韵母」，不会再混着显示声母。");
+        keyboardHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        keyboardHint.setTextColor(COLOR_TEXT_MUTED);
+        keyboardHint.setPadding(0, actDp(6), 0, 0);
+        keymapCard.addView(keyboardHint);
+
         TextView shortcuts = new TextView(this);
-        shortcuts.setText("快捷键：Shift+Space 中英切换 · Tab 补全默认词 · 1~9 选词 · -/= 翻页 · Enter 原串直接上屏 · Ctrl+. 中英标点\n软键盘：L 键右侧为专用 ing 键（双拼自动补齐 ing）");
+        shortcuts.setText("快捷键：Shift+Space 中英切换 · Tab 补全默认词 · 1~9 选词 · -/= 上下选行（- 同 ↑ · = 同 ↓） · Enter 原串直接上屏 · Ctrl+. 中英标点\n软键盘：L 键右侧为专用 ing 键（双拼自动补齐 ing）");
         shortcuts.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         shortcuts.setTextColor(COLOR_TEXT_DARK);
         shortcuts.setPadding(0, actDp(8), 0, 0);

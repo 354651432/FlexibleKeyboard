@@ -37,6 +37,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -50,6 +51,7 @@ import android.widget.LinearLayout;
 import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
@@ -89,6 +91,12 @@ public class SogouImeService extends InputMethodService {
     private static final String PREFS_NAME = "sogou_ime_prefs";
     private static final String PREF_USER_WORDS = "user_words_v1";
 
+    /**
+     * requestShowSelf 的强制显示标志位（SHOW_EXPLICIT | SHOW_IMPLICIT = 3）：
+     * 蓝牙键盘断开后立即把输入法窗口拉回来，保证虚拟键盘第一时间出现。
+     */
+    private static final int FORCE_SHOW_INPUT_FLAGS = 3;
+
     /** 每页最多显示候选词数量（配合 1~9 选择） */
     private static final int MAX_PAGE_SIZE = 9;
     /** 候选栏最小保证每页数量 */
@@ -109,6 +117,8 @@ public class SogouImeService extends InputMethodService {
     final List<Candidate> mCurrentPageCandidates = new ArrayList<>();
     final List<Integer> mPageStarts = new ArrayList<>();
     int mPageIndex = 0;
+    /** bar 形态下高亮的候选（当前页内的下标，←→ 可移动） */
+    int mBarSel = 0;
 
     /** 输入法核心模式状态 */
     boolean mIsChineseMode = true;       // true=微软双拼, false=English
@@ -137,6 +147,8 @@ public class SogouImeService extends InputMethodService {
     /** 光标跟随候选窗状态 */
     boolean mFollowCursorEnabled = true;
     boolean mHasValidCursorAnchor = false;
+    /** 上次补请求光标锚点的时间（限频，避免每帧都请求） */
+    long mLastAnchorRequestMs = 0L;
     float mCursorScreenX = 0f;
     float mCursorScreenTopY = 0f;
     float mCursorScreenBottomY = 0f;
@@ -149,7 +161,6 @@ public class SogouImeService extends InputMethodService {
     StatusCandidateBarView mSoftBarView;
     LinearLayout mInputRootView;
     SoftKeyboardView mSoftKeyboardView;
-    ExpandedCandidateView mExpandedCandidateView;
 
     /** 词库与引擎 */
     final ImeEngine mEngine = new ImeEngine();
@@ -164,9 +175,100 @@ public class SogouImeService extends InputMethodService {
         super.onCreate();
         mPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         mEngine.attach(this);
-        mEngine.ensureLoaded();
-        mEngine.loadUserWords(mPrefs.getString(PREF_USER_WORDS, ""));
+        // 词库较大（内置基础词库 + 搜狗社区词库 + 用户词库），放到后台线程加载，
+        // 避免输入法首次唤出时界面卡住；真正敲键时 queryChineseShuangpin 内的
+        // ensureLoaded() 会等这次加载完成（synchronized）。
+        new Thread(() -> {
+            // 与 ensureLoaded 同锁，保证查询线程不会读到半成品词库
+            synchronized (mEngine) {
+                mEngine.ensureLoaded();
+                mEngine.loadUserWords(mPrefs.getString(PREF_USER_WORDS, ""));
+            }
+        }, "ime-dict-loader").start();
         refreshHardwareKeyboardStatus();
+        registerInputDeviceMonitor();
+    }
+
+    // =========================================================================
+    // 蓝牙/物理键盘实时监控（拔插即生效，无需重进输入法）
+    // =========================================================================
+
+    private InputManager mInputManager;
+    private InputManager.InputDeviceListener mInputDeviceListener;
+
+    private void registerInputDeviceMonitor() {
+        if (mInputDeviceListener != null) {
+            return;
+        }
+        try {
+            mInputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
+            if (mInputManager == null) {
+                return;
+            }
+            mInputDeviceListener = new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int deviceId) {
+                    onPhysicalKeyboardMaybeChanged();
+                }
+
+                @Override
+                public void onInputDeviceRemoved(int deviceId) {
+                    onPhysicalKeyboardMaybeChanged();
+                }
+
+                @Override
+                public void onInputDeviceChanged(int deviceId) {
+                    onPhysicalKeyboardMaybeChanged();
+                }
+            };
+            mInputManager.registerInputDeviceListener(mInputDeviceListener,
+                    new Handler(Looper.getMainLooper()));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterInputDeviceMonitor() {
+        try {
+            if (mInputManager != null && mInputDeviceListener != null) {
+                mInputManager.unregisterInputDeviceListener(mInputDeviceListener);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            mInputDeviceListener = null;
+        }
+    }
+
+    /** 蓝牙/物理键盘接入或断开：自动刷新状态、软键盘显隐与候选窗锚点 */
+    private void onPhysicalKeyboardMaybeChanged() {
+        boolean prev = mHardwareKeyboardActive;
+        refreshHardwareKeyboardStatus();
+        if (prev == mHardwareKeyboardActive) {
+            return;
+        }
+        // 键盘种类变化后窗口布局会变，旧锚点不可再用
+        mHasValidCursorAnchor = false;
+        dismissCursorPopup();
+        mForceShowSoftKeyboard = false;
+        mForceHideSoftKeyboard = false;
+        if (mHardwareKeyboardActive) {
+            // 接入外接键盘：收起虚拟键盘（保留状态栏）
+            updateCandidateBarVisibility();
+        } else {
+            // 断开外接键盘：立刻判定软键盘可用并把输入法窗口重新拉起，
+            // 否则要等下一次编辑框焦点变化才出现虚拟键盘（表现为“没有第一时间显示”）
+            mForceShowSoftKeyboard = true;
+            updateCandidateBarVisibility();
+            requestShowSelf(FORCE_SHOW_INPUT_FLAGS);
+            if (mSoftKeyboardView != null) {
+                mSoftKeyboardView.requestLayout();
+                mSoftKeyboardView.invalidate();
+            }
+        }
+        requestCursorMonitor();
+        refreshAllBars();
+        showTransientHint(mHardwareKeyboardActive
+                ? "蓝牙/物理键盘已连接：软键盘自动收起"
+                : "蓝牙/物理键盘已断开：软键盘自动恢复");
     }
 
     @Override
@@ -177,7 +279,16 @@ public class SogouImeService extends InputMethodService {
         if (prev != mHardwareKeyboardActive) {
             mForceShowSoftKeyboard = false;
             mForceHideSoftKeyboard = false;
+            // 物理键盘插拔会改变窗口布局，锚点一并重置
+            mHasValidCursorAnchor = false;
+            dismissCursorPopup();
+            requestCursorMonitor();
+            if (!mHardwareKeyboardActive) {
+                mForceShowSoftKeyboard = true;
+                requestShowSelf(FORCE_SHOW_INPUT_FLAGS);
+            }
             updateInputViewShown();
+            updateCandidateBarVisibility();
         }
         refreshAllBars();
     }
@@ -223,16 +334,20 @@ public class SogouImeService extends InputMethodService {
         mInputRootView.addView(mSoftBarView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        mExpandedCandidateView = new ExpandedCandidateView(this, this);
-        mExpandedCandidateView.setVisibility(View.GONE);
-        mInputRootView.addView(mExpandedCandidateView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(200)));
+        // 候选面板只有光标旁的一个弹窗：bar 与 tab 由同一个 View 渲染，形态随 mShowCandidateExpanded 切换
 
         mSoftKeyboardView = new SoftKeyboardView(this, this);
         mInputRootView.addView(mSoftKeyboardView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         refreshAllBars();
+        // 键盘显隐、横竖屏切换都会改变输入法窗口高度，之前算出的弹窗位置随即失效：
+        // 布局变化后重新摆一次，避免面板/候选窗压到键盘或跑出屏幕
+        mInputRootView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (mCursorPopupActive) {
+                repositionCursorPopup();
+            }
+        });
         return mInputRootView;
     }
 
@@ -272,6 +387,10 @@ public class SogouImeService extends InputMethodService {
     @Override
     public void onWindowShown() {
         super.onWindowShown();
+        // 窗口重新出现（例如从蓝牙键盘切回软键盘、或软键盘重新弹出）时，
+        // 旧的屏幕坐标已失效，重置锚点并重新申请光标位置
+        mHasValidCursorAnchor = false;
+        dismissCursorPopup();
         refreshHardwareKeyboardStatus();
         updateCandidateBarVisibility();
         requestCursorMonitor();
@@ -284,6 +403,7 @@ public class SogouImeService extends InputMethodService {
         mHasValidCursorAnchor = false;
         mCurrentEditorInfo = null;
         dismissCursorPopup();
+        dismissEmojiPicker();
         resetComposingState(false);
         mShowCandidateExpanded = false;
         setCandidatesViewShown(false);
@@ -293,12 +413,15 @@ public class SogouImeService extends InputMethodService {
     public void onFinishInputView(boolean finishingInput) {
         super.onFinishInputView(finishingInput);
         dismissCursorPopup();
+        dismissEmojiPicker();
         resetComposingState(true);
     }
 
     @Override
     public void onDestroy() {
+        unregisterInputDeviceMonitor();
         dismissCursorPopup();
+        dismissEmojiPicker();
         super.onDestroy();
     }
 
@@ -394,8 +517,14 @@ public class SogouImeService extends InputMethodService {
     private void updateCandidateBarVisibility() {
         setCandidatesViewShown(false);
         if (mSoftKeyboardView != null) {
-            mSoftKeyboardView.setVisibility(
-                    (shouldShowSoftKeyboardKeys() && !mShowCandidateExpanded) ? View.VISIBLE : View.GONE);
+            mSoftKeyboardView.setVisibility(shouldShowSoftKeyboardKeys() ? View.VISIBLE : View.GONE);
+            if (!shouldShowSoftKeyboardKeys()) {
+                // 蓝牙键盘模式下也允许展开候选，只收起面板形态即可（弹窗本身由光标候选窗负责）
+                if (mShowCandidateExpanded) {
+                    mShowCandidateExpanded = false;
+                    mExpandedSel = -1;
+                }
+            }
         }
     }
 
@@ -407,6 +536,11 @@ public class SogouImeService extends InputMethodService {
             mForceHideSoftKeyboard = false;
             mForceShowSoftKeyboard = true;
         }
+        // 键盘显隐切换会改变输入法窗口高度/位置，旧的光标锚点随即失效：
+        // 必须丢弃旧锚点并重新申请光标位置，否则候选浮窗会停在上一次的位置（不在光标后）
+        mHasValidCursorAnchor = false;
+        dismissCursorPopup();
+        requestCursorMonitor();
         updateCandidateBarVisibility();
         refreshAllBars();
     }
@@ -426,6 +560,123 @@ public class SogouImeService extends InputMethodService {
                 imm.showInputMethodPicker();
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    // =========================================================================
+    // 3.5 表情选择窗口（独立弹窗，仿 Windows Win+.）
+    // =========================================================================
+
+    private PopupWindow mEmojiPopup;
+    private EmojiPickerView mEmojiPickerView;
+    private int mEmojiShowRetry = 0;
+
+    void showEmojiPicker() {
+        if (mInputRootView == null) {
+            return;
+        }
+        dismissCursorPopup();
+        if (mEmojiPopup == null) {
+            mEmojiPickerView = new EmojiPickerView(this, this);
+            mEmojiPopup = new PopupWindow(mEmojiPickerView,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    false);
+            mEmojiPopup.setOutsideTouchable(true);
+            mEmojiPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            mEmojiPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+            mEmojiPopup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenW = dm.widthPixels;
+        int screenH = dm.heightPixels;
+        // 窗口大小按内容算（8 列网格 + 标题 + 页签），不再铺满屏幕宽高
+        int w = Math.min(Math.round(screenW * 0.94f), mEmojiPickerView.contentWidthPx());
+
+        // 整个输入法窗口（状态栏 + 键盘）的高度，表情窗必须完全落在它上方，
+        // 否则会盖住状态栏。窗口还没测量完时（高度为 0）先等一帧再算，避免算错位置/算出极小高度。
+        if (mInputRootView == null || mInputRootView.getHeight() <= 0) {
+            if (mEmojiShowRetry < 3) {
+                mEmojiShowRetry++;
+                if (mInputRootView != null) {
+                    mInputRootView.postDelayed(this::showEmojiPicker, 60);
+                }
+                return;
+            }
+        }
+        mEmojiShowRetry = 0;
+        int imeH = (mInputRootView != null && mInputRootView.getHeight() > 0)
+                ? mInputRootView.getHeight() : dp(200);
+        int yOffset = imeH + dp(6);
+        int availableH = Math.max(dp(240), screenH - yOffset - dp(12));
+        int h = Math.min(availableH, mEmojiPickerView.contentHeightPx());
+
+        if (!mEmojiPopup.isShowing()) {
+            mEmojiPopup.setWidth(w);
+            mEmojiPopup.setHeight(h);
+            mEmojiPopup.showAtLocation(mInputRootView, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, yOffset);
+        } else {
+            mEmojiPopup.update(0, 0, w, h);
+        }
+        showTransientHint("表情窗口：方向键选择 · Enter 插入 · Tab 换页签 · Esc 关闭");
+    }
+
+    /** 表情窗的键盘操作：方向键移动选中格，Enter 插入，Tab 切页签，Esc 关闭 */
+    private boolean handleEmojiPopupKey(int keyCode) {
+        if (mEmojiPickerView == null) {
+            return false;
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+                mEmojiPickerView.moveSelection(0, -1);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                mEmojiPickerView.moveSelection(0, 1);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                mEmojiPickerView.moveSelection(-1, 0);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                mEmojiPickerView.moveSelection(1, 0);
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                mEmojiPickerView.commitSelected();
+                return true;
+            case KeyEvent.KEYCODE_TAB:
+                mEmojiPickerView.nextTab();
+                return true;
+            case KeyEvent.KEYCODE_ESCAPE:
+            case KeyEvent.KEYCODE_DEL:
+            case KeyEvent.KEYCODE_FORWARD_DEL:
+                dismissEmojiPicker();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void dismissEmojiPicker() {
+        if (mEmojiPopup != null && mEmojiPopup.isShowing()) {
+            try {
+                mEmojiPopup.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 表情/符号插入：有未上屏编码时先上屏编码，再插入表情（避免表情被并进编码） */
+    void commitEmoji(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        if (mComposing.length() > 0) {
+            commitRawComposingDirectly();
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) {
+            ic.commitText(text, 1);
         }
     }
 
@@ -463,11 +714,28 @@ public class SogouImeService extends InputMethodService {
         boolean ctrlPressed = mHwCtrlDown || event.isCtrlPressed();
         boolean altOrMeta = event.isAltPressed() || event.isMetaPressed();
 
-        // 系统快捷键（Ctrl+C / Ctrl+V / Alt+Tab 等）直接放行，但 Ctrl+. 切换中英标点
+        // 表情窗打开时，方向键 / Enter / Tab / Esc 交给表情窗（上下左右移动选中，Enter 上屏）
+        if (mEmojiPopup != null && mEmojiPopup.isShowing() && handleEmojiPopupKey(keyCode)) {
+            swallow(keyCode);
+            return true;
+        }
+
+        // 系统快捷键（Ctrl+C / Ctrl+V / Alt+Tab 等）直接放行，但 Ctrl+. 切标点、Ctrl+P/N 上下选候选
         if (ctrlPressed) {
             if (keyCode == KeyEvent.KEYCODE_PERIOD) {
-                mChinesePunctuation = !mChinesePunctuation;
-                refreshAllBars();
+                togglePunctuationWithHint();
+                swallow(keyCode);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_P) {
+                // Ctrl+P 与 ↑ 同义：上一行；已在第一列时收起 tab
+                moveCandidateSelection(-EXPANDED_COLS);
+                swallow(keyCode);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_N) {
+                // Ctrl+N 与 ↓ 同义：展开 tab / 下一行
+                moveCandidateSelection(EXPANDED_COLS);
                 swallow(keyCode);
                 return true;
             }
@@ -477,6 +745,28 @@ public class SogouImeService extends InputMethodService {
             return super.onKeyDown(keyCode, event);
         }
 
+        // 方向键：↑↓ 换行（跨一整行），←→ 换列（一格）
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            moveCandidateSelection(-EXPANDED_COLS);
+            swallow(keyCode);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+            moveCandidateSelection(EXPANDED_COLS);
+            swallow(keyCode);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            moveCandidateSelection(-1);
+            swallow(keyCode);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            moveCandidateSelection(1);
+            swallow(keyCode);
+            return true;
+        }
+
         // 1) Shift + Space：切换中英文
         if (keyCode == KeyEvent.KEYCODE_SPACE && shiftPressed) {
             handleModeToggleFromShortcut();
@@ -484,8 +774,16 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
 
-        // 2) Enter：有未上屏输入时，直接将全部输入文本上屏
+        // 2) Enter：面板展开时上屏高亮候选；否则有未上屏输入时直接上屏
         if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (commitExpandedSelection()) {
+                swallow(keyCode);
+                return true;
+            }
+            if (commitBarSelection()) {
+                swallow(keyCode);
+                return true;
+            }
             if (mComposing.length() > 0) {
                 commitRawComposingDirectly();
                 swallow(keyCode);
@@ -494,8 +792,13 @@ public class SogouImeService extends InputMethodService {
             return super.onKeyDown(keyCode, event);
         }
 
-        // 3) Escape：清空当前未上屏输入
+        // 3) Escape：先收起候选面板，再清空未上屏输入
         if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (mShowCandidateExpanded) {
+                collapseCandidatePanel();
+                swallow(keyCode);
+                return true;
+            }
             if (mComposing.length() > 0) {
                 resetComposingState(true);
                 swallow(keyCode);
@@ -525,6 +828,14 @@ public class SogouImeService extends InputMethodService {
 
         // 5) 存在未上屏编码时的候选词数字选择 & - = 分页 & Space 上屏
         if (mComposing.length() > 0) {
+            // 展开面板里：数字只作用于当前高亮行，1~9 对应那一行从左到右的 9 个
+            if (mShowCandidateExpanded && !shiftPressed) {
+                int d = mapKeyCodeToDigit1To9(keyCode);
+                if (d >= 1 && selectExpandedByDigit(d)) {
+                    swallow(keyCode);
+                    return true;
+                }
+            }
             int digit = mapKeyCodeToDigit1To9(keyCode);
             if (digit >= 1 && !shiftPressed) {
                 int idx = digit - 1;
@@ -539,14 +850,15 @@ public class SogouImeService extends InputMethodService {
                 return true;
             }
 
+            // `-` / `=` 与 ↓ / ↑ 完全一样：`-` 同 ↑（上一行 / 第一行时收起 tab），`=` 同 ↓（展开 tab / 下一行）
             if (keyCode == KeyEvent.KEYCODE_MINUS && !shiftPressed) {
-                prevPage();
+                moveCandidateSelection(-EXPANDED_COLS);
                 swallow(keyCode);
                 return true;
             }
 
             if (keyCode == KeyEvent.KEYCODE_EQUALS && !shiftPressed) {
-                nextPage();
+                moveCandidateSelection(EXPANDED_COLS);
                 swallow(keyCode);
                 return true;
             }
@@ -689,6 +1001,27 @@ public class SogouImeService extends InputMethodService {
     void togglePunctuationMode() {
         mChinesePunctuation = !mChinesePunctuation;
         refreshAllBars();
+        showTransientHint(mChinesePunctuation
+                ? "标点：全角中文 。，、？"
+                : "标点：半角英文 .,?");
+    }
+
+    /** 轻量提示（不抢焦点、不影响输入），用于 Ctrl+. 这类没有界面回显的切换 */
+    void showTransientHint(String text) {
+        try {
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Ctrl+. 与状态栏「。」药丸共用：中文模式切换全角/半角并给出提示；英文模式固定半角，只提示 */
+    void togglePunctuationWithHint() {
+        if (!mIsChineseMode) {
+            showTransientHint("英文模式固定半角标点，切回中文后生效（中文当前："
+                    + (mChinesePunctuation ? "全角" : "半角") + "）");
+            return;
+        }
+        togglePunctuationMode();
     }
 
     void appendComposingChar(char ch) {
@@ -707,7 +1040,16 @@ public class SogouImeService extends InputMethodService {
      * - 空编码但有下一词联想提示且非密码/单行跳转框时，补全默认联想词
      */
     boolean handleTabCompletion() {
-        Candidate defaultCand = getDefaultPromptCandidate();
+        if (mComposing.length() > 0) {
+            // Tab 补全的是「光标当前选中的那一条」：tab 里是 mExpandedSel，bar 里是 mBarSel
+            if (mShowCandidateExpanded && mExpandedSel >= 0 && commitExpandedSelection()) {
+                return true;
+            }
+            if (mBarSel > 0 && commitBarSelection()) {
+                return true;
+            }
+        }
+        Candidate defaultCand = getCursorCandidate();
         if (mComposing.length() > 0) {
             if (defaultCand != null) {
                 selectCandidate(defaultCand);
@@ -721,6 +1063,19 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
         return false;
+    }
+
+    /** 光标位置选中的候选：tab 取 mExpandedSel，bar 取 mBarSel，都没有则退回第 1 条 */
+    Candidate getCursorCandidate() {
+        if (mShowCandidateExpanded) {
+            if (mExpandedSel >= 0 && mExpandedSel < expandedVisibleCount()) {
+                return mAllCandidates.get(mExpandedSel);
+            }
+        } else if (!mCurrentPageCandidates.isEmpty()) {
+            int i = Math.max(0, Math.min(mBarSel, mCurrentPageCandidates.size() - 1));
+            return mCurrentPageCandidates.get(i);
+        }
+        return getDefaultPromptCandidate();
     }
 
     Candidate getDefaultPromptCandidate() {
@@ -760,6 +1115,11 @@ public class SogouImeService extends InputMethodService {
     }
 
     void handleBackspace() {
+        // 表情窗打开时，删除键只负责退出表情窗（不删编辑器里的文字）
+        if (mEmojiPopup != null && mEmojiPopup.isShowing()) {
+            dismissEmojiPicker();
+            return;
+        }
         if (mComposing.length() > 0) {
             mComposing.deleteCharAt(mComposing.length() - 1);
             if (mComposing.length() == 0) {
@@ -817,6 +1177,13 @@ public class SogouImeService extends InputMethodService {
             return;
         }
         if (mIsChineseMode) {
+            // 空格上屏「光标当前选中」的那一条：tab 里是高亮格，bar 里是 ←→ 挪到的那条
+            if (mShowCandidateExpanded && mExpandedSel >= 0 && commitExpandedSelection()) {
+                return;
+            }
+            if (mBarSel > 0 && commitBarSelection()) {
+                return;
+            }
             if (!mCurrentPageCandidates.isEmpty()) {
                 selectCandidate(mCurrentPageCandidates.get(0));
             } else if (!mAllCandidates.isEmpty()) {
@@ -850,6 +1217,7 @@ public class SogouImeService extends InputMethodService {
         mCurrentPageCandidates.clear();
         mPageIndex = 0;
         mShowCandidateExpanded = false;
+        mExpandedSel = -1;
         mAutoSpacePending = false;
 
         InputConnection ic = getCurrentInputConnection();
@@ -973,6 +1341,8 @@ public class SogouImeService extends InputMethodService {
     private void recomputeCandidates() {
         mAllCandidates.clear();
         mPageIndex = 0;
+        // 候选集变了，面板里的高亮回到第 1 条（面板本身保持展开状态）
+        mExpandedSel = 0;
         String query = mComposing.toString();
         if (query.isEmpty()) {
             recomputeNextWordSuggestions();
@@ -1013,6 +1383,9 @@ public class SogouImeService extends InputMethodService {
             if (cand.consumedKeys > 0 && cand.consumedKeys <= mComposing.length()) {
                 String consumedCode = mComposing.substring(0, cand.consumedKeys);
                 mEngine.learnChinesePhrase(consumedCode, cand.text);
+                // 候选词动态调频：记录上屏次数与位次，落 SQLite
+                int pos = mAllCandidates.indexOf(cand);
+                mEngine.recordPick(consumedCode, cand.text, pos < 0 ? 0 : pos);
                 saveUserWords();
                 mComposing.delete(0, cand.consumedKeys);
             } else {
@@ -1129,15 +1502,18 @@ public class SogouImeService extends InputMethodService {
         for (int i = start; i < end; i++) {
             mCurrentPageCandidates.add(mAllCandidates.get(i));
         }
+        // 换页后高亮回到第一条，避免指向上一页残留的下标
+        mBarSel = 0;
     }
 
     private boolean canUseCursorPopup() {
-        return mFollowCursorEnabled && mHasValidCursorAnchor && !mShowCandidateExpanded;
+        return mFollowCursorEnabled && mHasValidCursorAnchor;
     }
 
+    /** 候选窗最大宽度：屏幕宽度的 90%（按内容自适应，内容更长时才截到这里） */
     private int getMaxCursorPopupWidthPx() {
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        return Math.min(dm.widthPixels - dp(20), dp(CURSOR_POPUP_MAX_WIDTH_DP));
+        return Math.min(dm.widthPixels - dp(8), Math.round(dm.widthPixels * 0.9f));
     }
 
     private int getActiveCandidateBarWidthPx() {
@@ -1149,6 +1525,159 @@ public class SogouImeService extends InputMethodService {
         // 预留右侧分页按钮 < > 与展开按钮 ⌄ 的宽度
         int reserved = dp(96);
         return Math.max(dp(180), screenW - reserved);
+    }
+
+    /**
+     * 状态栏展示的「当前声母/韵母」。
+     * 双拼按两键一个音节：奇数位=声母键，偶数位=韵母键。
+     * 奇数长度显示刚按下的声母，偶数长度显示这一对解出的声母+韵母。
+     */
+    String currentShuangpinStatus() {
+        if (!mIsChineseMode || mComposing.length() == 0) {
+            return "";
+        }
+        int n = mComposing.length();
+        char last = mComposing.charAt(n - 1);
+        String initial;
+        String finalLabel;
+        if (n % 2 == 1) {
+            initial = ImeEngine.initialLabelOf(last);
+            if (initial.isEmpty()) {
+                return "";
+            }
+            String keyName = Character.toLowerCase(last) + "键";
+            if (!initial.equals(String.valueOf(Character.toLowerCase(last)))) {
+                return "声母 " + initial + "（" + keyName + "）";
+            }
+            return "声母 " + initial;
+        }
+        char first = mComposing.charAt(n - 2);
+        initial = ImeEngine.initialLabelOf(first);
+        finalLabel = ImeEngine.finalLabelOf(last);
+        if (initial.isEmpty() || finalLabel.isEmpty()) {
+            return "";
+        }
+        return "声母 " + initial + " · 韵母 " + finalLabel;
+    }
+
+    /** 提示词窗 tab 形态下的高亮下标（-1 表示未展开 / bar 形态） */
+    int mExpandedSel = -1;
+
+    /** tab 形态列数（每行格数）：一行 9 个，正好对应键盘 1~9 */
+    static final int EXPANDED_COLS = 9;
+    /** tab 形态最多铺几行候选 */
+    static final int EXPANDED_ROWS = 3;
+    /** tab 形态最多展示的候选数（每行编号 1~9，键盘上正好有 9 个数字键） */
+    static final int EXPANDED_MAX = EXPANDED_COLS * EXPANDED_ROWS;
+
+    /** tab 形态里实际展示的候选数 */
+    int expandedVisibleCount() {
+        return Math.min(mAllCandidates.size(), EXPANDED_MAX);
+    }
+
+    /**
+     * 候选提示窗的方向移动。同一个 view 两种形态：
+     * bar（默认）→ ←→ 在当前页候选里挪动高亮，↓ / Ctrl+N 展开为 tab；
+     * tab 内 ↑↓ 换行、←→ 换列；tab 内已在第一列时 ↑ / Ctrl+P 收回 bar。
+     */
+    void moveCandidateSelection(int delta) {
+        if (mAllCandidates.isEmpty()) {
+            return;
+        }
+        boolean rowMove = Math.abs(delta) > 1;
+        if (!mShowCandidateExpanded) {
+            // bar 形态
+            if (!rowMove) {
+                int size = mCurrentPageCandidates.size();
+                if (size == 0) {
+                    return;
+                }
+                mBarSel = Math.max(0, Math.min(mBarSel + delta, size - 1));
+                refreshAllBars();
+                return;
+            }
+            if (delta < 0) {
+                // bar 形态没有“上一行”，↑ 不动
+                return;
+            }
+            mShowCandidateExpanded = true;
+            // bar 里已经用 ←→ 挪到第几列，展开后 tab 的高亮就停在同一列
+            int pageStart = mPageStarts.isEmpty() ? 0
+                    : mPageStarts.get(Math.min(mPageIndex, mPageStarts.size() - 1));
+            int target = pageStart + Math.max(0, mBarSel);
+            mExpandedSel = Math.max(0, Math.min(target, Math.max(0, expandedVisibleCount() - 1)));
+            refreshAllBars();
+            return;
+        }
+        int size = expandedVisibleCount();
+        int selNow = Math.max(0, mExpandedSel);
+        int col = selNow % EXPANDED_COLS;
+        int row = selNow / EXPANDED_COLS;
+        if (delta < 0 && row == 0) {
+            // 已经在第一行（上面没有行了）：↑ / Ctrl+P 收起 tab，回 bar，列号保持在原来那一列
+            mBarSel = col;
+            mShowCandidateExpanded = false;
+            mExpandedSel = -1;
+            refreshAllBars();
+            return;
+        }
+        int next = mExpandedSel + delta;
+        if (next < 0 || next > size - 1) {
+            if (rowMove) {
+                // 换行越界不动（已在首行 / 末行）
+                return;
+            }
+            next = Math.max(0, Math.min(next, size - 1));
+        }
+        mExpandedSel = next;
+        refreshAllBars();
+    }
+
+    /** tab 形态下 Enter：上屏当前高亮候选 */
+    boolean commitExpandedSelection() {
+        if (!mShowCandidateExpanded || mExpandedSel < 0 || mExpandedSel >= expandedVisibleCount()) {
+            return false;
+        }
+        Candidate cand = mAllCandidates.get(mExpandedSel);
+        mShowCandidateExpanded = false;
+        mExpandedSel = -1;
+        selectCandidate(cand);
+        return true;
+    }
+
+    /** tab 形态下数字键：只作用于当前高亮行，1~9 对应那一行从左到右的 9 个 */
+    boolean selectExpandedByDigit(int digit) {
+        if (!mShowCandidateExpanded || digit < 1 || digit > EXPANDED_COLS) {
+            return false;
+        }
+        int row = Math.max(0, mExpandedSel) / EXPANDED_COLS;
+        int idx = row * EXPANDED_COLS + (digit - 1);
+        if (idx < 0 || idx >= expandedVisibleCount()) {
+            return false;
+        }
+        Candidate cand = mAllCandidates.get(idx);
+        mShowCandidateExpanded = false;
+        mExpandedSel = -1;
+        selectCandidate(cand);
+        return true;
+    }
+
+    /** bar 形态下 Enter/Space：上屏 ←→ 选中的那一条（高亮仍在第 1 个时返回 false，保持原有行为） */
+    boolean commitBarSelection() {
+        if (mShowCandidateExpanded || mBarSel <= 0 || mBarSel >= mCurrentPageCandidates.size()) {
+            return false;
+        }
+        Candidate cand = mCurrentPageCandidates.get(mBarSel);
+        mBarSel = 0;
+        selectCandidate(cand);
+        return true;
+    }
+
+    /** 收起候选面板（回到 bar，保留编码，不丢输入） */
+    void collapseCandidatePanel() {
+        mShowCandidateExpanded = false;
+        mExpandedSel = -1;
+        refreshAllBars();
     }
 
     void refreshAllBars() {
@@ -1164,16 +1693,9 @@ public class SogouImeService extends InputMethodService {
         if (mSoftBarView != null) {
             mSoftBarView.refresh();
         }
-        if (mExpandedCandidateView != null) {
-            mExpandedCandidateView.setVisibility(mShowCandidateExpanded && !mAllCandidates.isEmpty()
-                    ? View.VISIBLE : View.GONE);
-            if (mShowCandidateExpanded) {
-                mExpandedCandidateView.refresh();
-            }
-        }
         if (mSoftKeyboardView != null) {
-            mSoftKeyboardView.setVisibility(
-                    (shouldShowSoftKeyboardKeys() && !mShowCandidateExpanded) ? View.VISIBLE : View.GONE);
+            // 候选窗是独立弹窗，不参与输入法窗口测量（任务栏位置保持不动）
+            mSoftKeyboardView.setVisibility(shouldShowSoftKeyboardKeys() ? View.VISIBLE : View.GONE);
             mSoftKeyboardView.invalidate();
         }
     }
@@ -1183,7 +1705,21 @@ public class SogouImeService extends InputMethodService {
     }
 
     private void updateCursorPopup() {
+        if (!mHasValidCursorAnchor && mFollowCursorEnabled) {
+            // 切软/硬键盘、重新绑定输入法后光标锚点会失效，而应用不一定再推一次：
+            // 这里主动补请求（限频），否则候选窗会一直不出现
+            long now = System.currentTimeMillis();
+            if (now - mLastAnchorRequestMs > 400) {
+                mLastAnchorRequestMs = now;
+                requestCursorMonitor();
+            }
+        }
         if (!canUseCursorPopup() || mAllCandidates.isEmpty()) {
+            dismissCursorPopup();
+            return;
+        }
+        // 输入完成（编码已上屏/被清空）后不保留提示词窗口：只有正在编码时才显示
+        if (mComposing.length() == 0) {
             dismissCursorPopup();
             return;
         }
@@ -1237,7 +1773,9 @@ public class SogouImeService extends InputMethodService {
         mCursorPopupView.measure(
                 View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST),
                 View.MeasureSpec.makeMeasureSpec(screenH / 2, View.MeasureSpec.AT_MOST));
-        int popupW = Math.max(dp(150), Math.min(maxW, mCursorPopupView.getMeasuredWidth()));
+        // 宽度按候选词实际内容自适应（不再恒为最大宽），上限为屏幕 90%
+        int contentW = mCursorPopupView.contentWidthPx();
+        int popupW = Math.max(dp(110), Math.min(maxW, contentW));
         int popupH = Math.max(dp(44), mCursorPopupView.getMeasuredHeight());
 
         // 放到光标后方（右下方），右边界不足时自动向左对齐，下方被键盘/底部遮挡时自动翻到光标上方
@@ -1256,9 +1794,23 @@ public class SogouImeService extends InputMethodService {
         }
         int availableBottomY = screenH - reservedBottom;
 
+        // tab 形态内容较高：高度不能越过键盘上沿，否则弹窗会被裁掉/压键盘
+        int maxPopupH = Math.max(dp(80), availableBottomY - dp(24));
+        if (popupH > maxPopupH) {
+            popupH = maxPopupH;
+        }
+
         int belowY = Math.round(mCursorScreenBottomY) + dp(4);
         int aboveY = Math.round(mCursorScreenTopY) - popupH - dp(4);
-        int y = (belowY + popupH <= availableBottomY) ? belowY : Math.max(dp(24), aboveY);
+        int y;
+        if (belowY + popupH <= availableBottomY) {
+            y = belowY;
+        } else if (aboveY >= dp(24)) {
+            y = aboveY;
+        } else {
+            y = availableBottomY - popupH;
+        }
+        y = Math.max(dp(24), Math.min(y, Math.max(dp(24), availableBottomY - popupH)));
 
         if (!mCursorPopup.isShowing()) {
             mCursorPopup.setWidth(popupW);
@@ -1298,23 +1850,24 @@ public class SogouImeService extends InputMethodService {
         return ImeTheme.sp(this, v);
     }
 
-    /** 候选词条：编号 + 词，第 1 条高亮 */
+    /** 候选词条：编号 + 词，←→ 选中的那条高亮 */
     void populateCandidateStrip(LinearLayout strip, float textSizeSp) {
         strip.removeAllViews();
+        int selected = Math.max(0, Math.min(mBarSel, mCurrentPageCandidates.size() - 1));
         for (int i = 0; i < mCurrentPageCandidates.size(); i++) {
             final Candidate c = mCurrentPageCandidates.get(i);
             TextView item = new TextView(this);
             String numPrefix = (i + 1) + ".";
             SpannableString ss = new SpannableString(numPrefix + c.text);
             ss.setSpan(new android.text.style.ForegroundColorSpan(
-                            i == 0 ? ImeTheme.COLOR_ACCENT_BLUE : ImeTheme.COLOR_TEXT_MUTED),
+                            i == selected ? ImeTheme.COLOR_ACCENT_BLUE : ImeTheme.COLOR_TEXT_MUTED),
                     0, numPrefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             ss.setSpan(new android.text.style.RelativeSizeSpan(0.8f),
                     0, numPrefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             item.setText(ss);
             item.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp);
-            item.setTextColor(i == 0 ? ImeTheme.COLOR_TEXT_CANDIDATE_TOP : ImeTheme.COLOR_TEXT_DARK);
-            if (i == 0) {
+            item.setTextColor(i == selected ? ImeTheme.COLOR_TEXT_CANDIDATE_TOP : ImeTheme.COLOR_TEXT_DARK);
+            if (i == selected) {
                 item.setTypeface(Typeface.DEFAULT_BOLD);
                 GradientDrawable bg = new GradientDrawable();
                 bg.setColor(ImeTheme.COLOR_PILL_ACCENT_BG);

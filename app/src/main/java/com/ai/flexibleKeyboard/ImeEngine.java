@@ -30,8 +30,14 @@ final class ImeEngine {
     /** 用于读取 res/raw 下的词库数据文件（代码内不内嵌任何词条） */
     private Context mAppContext = null;
 
+    /** 候选词调频记录（SQLite），为空表示尚未 attach */
+    private PickHistoryDb mPicks = null;
+
     void attach(Context context) {
         mAppContext = context.getApplicationContext();
+        if (mAppContext != null) {
+            mPicks = PickHistoryDb.get(mAppContext);
+        }
     }
 
     /** 所有合法标准全拼集合 */
@@ -133,10 +139,17 @@ final class ImeEngine {
             return;
         }
         loadZhDictFile();
+        loadSogouDictFile();
         loadUserDictFile();
         loadEnDictFile();
         loadNextSuggestionsFile();
         sortDictionaries();
+        if (mPicks != null) {
+            try {
+                mPicks.warmUp();
+            } catch (Exception ignored) {
+            }
+        }
         mLoaded = true;
     }
 
@@ -215,6 +228,48 @@ final class ImeEngine {
             }
         }
         return out;
+    }
+
+    /** 状态栏用：该键作声母时对应的实际声母（v=zh、i=ch、u=sh、o=零声母）。 */
+    static String initialLabelOf(char key) {
+        char c = Character.toLowerCase(key);
+        if (c == 'v') {
+            return "zh";
+        }
+        if (c == 'i') {
+            return "ch";
+        }
+        if (c == 'u') {
+            return "sh";
+        }
+        if (c == 'o') {
+            return "零声母";
+        }
+        if (c >= 'a' && c <= 'z') {
+            return String.valueOf(c);
+        }
+        return "";
+    }
+
+    /** 状态栏用：该键作韵母键时对应的韵母，多义用 / 连接（如 ian、iang/uang）。 */
+    static String finalLabelOf(char key) {
+        String[] finals = MS_FINALS.get(Character.toLowerCase(key));
+        if (finals == null) {
+            return "";
+        }
+        if (finals.length == 1) {
+            return finals[0].replace("ve", "üe").replace("van", "üan")
+                    .replace("vn", "ün").replace("v", "ü");
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String f : finals) {
+            if (sb.length() > 0) {
+                sb.append('/');
+            }
+            sb.append(f.replace("ve", "üe").replace("van", "üan")
+                    .replace("vn", "ün").replace("v", "ü"));
+        }
+        return sb.toString();
     }
 
     /**
@@ -417,7 +472,84 @@ final class ImeEngine {
             }
         }
 
+        applyPickHistory(code, results);
         return results;
+    }
+
+    /** 记录一次上屏（候选词调频）。pos 为该词在候选列表中的位次，0 表示第一位。 */
+    void recordPick(String shuangpinCode, String word, int pos) {
+        if (mPicks == null || shuangpinCode == null || shuangpinCode.isEmpty()) {
+            return;
+        }
+        try {
+            mPicks.record(shuangpinCode, word, pos);
+        } catch (Exception ignored) {
+        }
+    }
+
+    void clearPickHistory() {
+        if (mPicks != null) {
+            mPicks.clearAll();
+        }
+    }
+
+    /**
+     * 按使用历史重排候选（规则参考搜狗）：
+     * 1) 同一编码下最近上屏的词 → 置顶（记忆上屏）；
+     * 2) 累计上屏次数越多加权越高（有上限，避免旧词永久霸榜）；
+     * 3) 近 7 天用过的词额外加权，越近越多；
+     * 4) 其它候选保持原有词频顺序（稳定排序）。
+     */
+    private void applyPickHistory(String code, List<Candidate> results) {
+        if (mPicks == null || results.size() < 2) {
+            return;
+        }
+        Map<String, PickHistoryDb.Rec> recs;
+        try {
+            recs = mPicks.forCode(code);
+            if (recs.isEmpty()) {
+                return;
+            }
+        } catch (Exception e) {
+            return;
+        }
+        String latest = null;
+        long latestAt = -1;
+        for (Map.Entry<String, PickHistoryDb.Rec> e : recs.entrySet()) {
+            if (e.getValue().lastAt > latestAt) {
+                latestAt = e.getValue().lastAt;
+                latest = e.getKey();
+            }
+        }
+        final long now = System.currentTimeMillis();
+        final String latestWord = latest;
+        final long latestAtF = latestAt;
+        final long DAY = 24L * 3600 * 1000;
+        Comparator<Candidate> cmp = (a, b) -> {
+            long sa = a.score + historyBoost(recs, a.text, now, DAY, latestWord, latestAtF);
+            long sb = b.score + historyBoost(recs, b.text, now, DAY, latestWord, latestAtF);
+            return Long.compare(sb, sa);
+        };
+        Collections.sort(results, cmp);
+    }
+
+    private long historyBoost(Map<String, PickHistoryDb.Rec> recs, String text,
+                              long now, long dayMs, String latestWord, long latestAt) {
+        PickHistoryDb.Rec r = recs.get(text);
+        long boost = 0;
+        if (r != null) {
+            boost += Math.min(4000, r.cnt * 250L);
+            long ageDays = (now - r.lastAt) / dayMs;
+            if (ageDays <= 7) {
+                boost += (8 - ageDays) * 400L;
+            }
+        }
+        if (latestWord != null && latestWord.equals(text)
+                && (now - latestAt) <= 14 * dayMs) {
+            // 记忆上屏：上次选过它，这次直接顶到第一
+            boost += 5_000_000L;
+        }
+        return boost;
     }
 
     /**
@@ -754,7 +886,16 @@ final class ImeEngine {
     }
 
     private void loadZhDictFile() {
-        BufferedReader br = openRawReader("zh_dict");
+        loadDictFromRaw("zh_dict");
+    }
+
+    /** 内置的搜狗社区词库（由 zispace/ciku-ime-sogou 转换而来），格式与 zh_dict 相同 */
+    private void loadSogouDictFile() {
+        loadDictFromRaw("sogou_dict");
+    }
+
+    private void loadDictFromRaw(String rawName) {
+        BufferedReader br = openRawReader(rawName);
         if (br == null) {
             return;
         }

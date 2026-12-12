@@ -89,6 +89,10 @@ final class SoftKeyboardView extends View {
     private static final int CODE_MODE_SWITCH = -4;
     /** L 键右侧专用 ing 键 */
     private static final int CODE_ING = -5;
+    /** 切到表情/符号面板 */
+    private static final int CODE_EMOJI_SWITCH = -6;
+    /** 切回字母面板 */
+    private static final int CODE_ALPHA_SWITCH = -7;
     private static final int CODE_SPACE = 32;
     private static final int CODE_ENTER = 10;
 
@@ -125,21 +129,34 @@ final class SoftKeyboardView extends View {
         final int code;
         final boolean isFunc;
         final boolean isPrimary;
+        /** 非空时按下即上屏该文本（表情/符号键） */
+        final String commitText;
         final RectF rect = new RectF();
 
         KeyDef(String label, String shuangpinHint, int code, boolean isFunc, boolean isPrimary) {
+            this(label, shuangpinHint, code, isFunc, isPrimary, null);
+        }
+
+        KeyDef(String label, String shuangpinHint, int code, boolean isFunc, boolean isPrimary,
+               String commitText) {
             this.label = label;
             this.shuangpinHint = shuangpinHint;
             this.code = code;
             this.isFunc = isFunc;
             this.isPrimary = isPrimary;
+            this.commitText = commitText;
         }
+    }
+
+    /** 面板行数：字母 4 行、数字符号 4 行（表情已独立成窗口） */
+    private int rowCount() {
+        return 4;
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        int h = dp(KEY_ROW_HEIGHT_DP * 4 + 22);
+        int h = dp(KEY_ROW_HEIGHT_DP * rowCount() + 22);
         setMeasuredDimension(w, h);
     }
 
@@ -154,7 +171,7 @@ final class SoftKeyboardView extends View {
         if (ime.mKeyboardLayoutMode == 0) {
             // Row 1: Q..P
             String[] r1 = {"q", "w", "e", "r", "t", "y", "u", "i", "o", "p"};
-            String[] h1 = {"iu", "ia/ua", "e", "uan/er", "üe", "uai/ü", "sh/u", "ch/i", "o/uo", "un/ün"};
+            String[] h1 = {"iu", "ia/ua", "e", "uan/er", "üe", "uai/ü", "u", "i", "o/uo", "un/ün"};
             addUniformRow(r1, h1, 0, width, padX, padTop, gapX, rowH);
 
             // Row 2: A..L + 专用 ing 键（两侧微缩）
@@ -184,7 +201,7 @@ final class SoftKeyboardView extends View {
             x += unit3 * 1.45f + gapX;
 
             String[] r3 = {"z", "x", "c", "v", "b", "n", "m"};
-            String[] h3 = {"ei", "ie", "iao", "zh/ui", "ou", "in", "ian"};
+            String[] h3 = {"ei", "ie", "iao", "ui", "ou", "in", "ian"};
             for (int i = 0; i < r3.length; i++) {
                 KeyDef k = new KeyDef(r3[i], h3[i], r3[i].charAt(0), false, false);
                 k.rect.set(x, y3, x + unit3, y3 + rowH);
@@ -195,14 +212,14 @@ final class SoftKeyboardView extends View {
             bsKey.rect.set(x, y3, width - padX, y3 + rowH);
             mKeys.add(bsKey);
 
-            // Row 4: 123, 中/英, , , Space, ., Enter
+            // Row 4: 123, 😀, 中/英, ,, Space, ., Enter
             float y4 = padTop + (rowH + gapY) * 3;
-            float usable4 = width - padX * 2 - gapX * 5f;
-            float[] w4 = {0.14f, 0.14f, 0.10f, 0.36f, 0.10f, 0.16f};
-            String[] l4 = {"123", "中/英", ",", "空格", ".", "回车"};
-            int[] c4 = {CODE_NUM_SWITCH, CODE_MODE_SWITCH, ',', CODE_SPACE, '.', CODE_ENTER};
-            boolean[] f4 = {true, true, false, false, false, true};
-            boolean[] p4 = {false, false, false, false, false, true};
+            float usable4 = width - padX * 2 - gapX * 6f;
+            float[] w4 = {0.13f, 0.11f, 0.13f, 0.08f, 0.31f, 0.08f, 0.16f};
+            String[] l4 = {"123", "😀", "中/英", ",", "空格", ".", "回车"};
+            int[] c4 = {CODE_NUM_SWITCH, CODE_EMOJI_SWITCH, CODE_MODE_SWITCH, ',', CODE_SPACE, '.', CODE_ENTER};
+            boolean[] f4 = {true, true, true, false, false, false, true};
+            boolean[] p4 = {false, false, false, false, false, false, true};
             float cx = padX;
             for (int i = 0; i < l4.length; i++) {
                 float kw = usable4 * w4[i];
@@ -235,10 +252,10 @@ final class SoftKeyboardView extends View {
 
             float y4 = padTop + (rowH + gapY) * 3;
             float usable4 = width - padX * 2 - gapX * 4f;
-            float[] w4 = {0.16f, 0.14f, 0.40f, 0.14f, 0.16f};
-            String[] l4 = {"返回", "中/英", "空格", ".", "回车"};
-            int[] c4 = {CODE_NUM_SWITCH, CODE_MODE_SWITCH, CODE_SPACE, '.', CODE_ENTER};
-            boolean[] f4 = {true, true, false, false, true};
+            float[] w4 = {0.16f, 0.16f, 0.16f, 0.36f, 0.16f};
+            String[] l4 = {"abc", "😀", "中/英", "空格", "回车"};
+            int[] c4 = {CODE_ALPHA_SWITCH, CODE_EMOJI_SWITCH, CODE_MODE_SWITCH, CODE_SPACE, CODE_ENTER};
+            boolean[] f4 = {true, true, true, false, true};
             boolean[] p4 = {false, false, false, false, true};
             float cx = padX;
             for (int i = 0; i < l4.length; i++) {
@@ -316,18 +333,48 @@ final class SoftKeyboardView extends View {
             String text = resolveDisplayLabel(k);
             boolean lightText = k.isPrimary || (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
             mLabelPaint.setColor(lightText ? Color.WHITE : COLOR_TEXT_DARK);
-            mLabelPaint.setTextSize(k.label.length() > 1 ? sp(13.5f) : sp(19f));
+            mLabelPaint.setTextSize(k.label.length() > 1 && k.commitText == null ? sp(13.5f) : sp(19f));
             mLabelPaint.setTypeface((k.isPrimary || k.code == CODE_SPACE)
                     ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             Paint.FontMetrics fm = mLabelPaint.getFontMetrics();
             float cy = k.rect.centerY() - (fm.ascent + fm.descent) / 2f;
             canvas.drawText(text, k.rect.centerX(), cy, mLabelPaint);
 
-            // 中文双拼模式下显示小巧的微软双拼韵母提示
-            if (ime.mIsChineseMode && !k.shuangpinHint.isEmpty()) {
-                canvas.drawText(k.shuangpinHint, k.rect.right - dp(3), k.rect.top + dp(11), mHintPaint);
+            // 中文双拼模式下，键位提示随输入位置动态切换：
+            // 编码长度为偶数（第 1、3、5… 次按键）提示声母；为奇数（第 2、4、6… 次）提示韵母。
+            if (ime.mIsChineseMode) {
+                boolean expectInitial = (ime.mComposing.length() % 2 == 0);
+                String hint = expectInitial ? initialHintOf(k) : k.shuangpinHint;
+                if (!hint.isEmpty()) {
+                    mHintPaint.setColor(expectInitial ? 0xFF9AA7B8 : 0xFF7C8B9E);
+                    canvas.drawText(hint, k.rect.right - dp(3), k.rect.top + dp(11), mHintPaint);
+                }
             }
         }
+    }
+
+    /** 声母阶段键位提示：v=zh、i=ch、u=sh 三个双字母声母占位键，o=零声母，a/e 与功能键不给提示。 */
+    private String initialHintOf(KeyDef k) {
+        if (k.isFunc || k.code == CODE_ING) {
+            return "";
+        }
+        char c = (char) k.code;
+        if (c == 'v') {
+            return "zh";
+        }
+        if (c == 'i') {
+            return "ch";
+        }
+        if (c == 'u') {
+            return "sh";
+        }
+        if (c == 'o') {
+            return "零";
+        }
+        if (c >= 'b' && c <= 'z') {
+            return String.valueOf(c);
+        }
+        return "";
     }
 
     private String resolveDisplayLabel(KeyDef k) {
@@ -402,6 +449,11 @@ final class SoftKeyboardView extends View {
     }
 
     private void dispatchSoftKey(KeyDef k) {
+        // 表情 / 符号键：直接上屏文本
+        if (k.commitText != null) {
+            ime.commitTextDirect(k.commitText);
+            return;
+        }
         switch (k.code) {
             case CODE_SHIFT:
                 ime.mSoftShiftState = (ime.mSoftShiftState + 1) % 3;
@@ -411,8 +463,19 @@ final class SoftKeyboardView extends View {
                 ime.handleBackspace();
                 break;
             case CODE_NUM_SWITCH:
-                ime.mKeyboardLayoutMode = (ime.mKeyboardLayoutMode == 0) ? 1 : 0;
+                ime.mKeyboardLayoutMode = 1;
                 mKeys.clear();
+                requestLayout();
+                invalidate();
+                break;
+            case CODE_EMOJI_SWITCH:
+                // 表情改为独立窗口（仿 Windows Win+.），不再占用键盘面板
+                ime.showEmojiPicker();
+                break;
+            case CODE_ALPHA_SWITCH:
+                ime.mKeyboardLayoutMode = 0;
+                mKeys.clear();
+                requestLayout();
                 invalidate();
                 break;
             case CODE_MODE_SWITCH:

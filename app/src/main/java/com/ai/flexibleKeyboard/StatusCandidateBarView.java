@@ -83,23 +83,18 @@ final class StatusCandidateBarView extends LinearLayout {
         return ImeTheme.sp(getContext(), v);
     }
 
+    private final TextView mKbBadge;
+    private final TextView mComposeBadge;
     private final TextView mModeBadge;
     private final TextView mPunctBadge;
+    private final TextView mEmojiBadge;
     private final TextView mDeviceBadge;
-    private final TextView mFollowBadge;
-    private final TextView mComposingPreview;
-    private final TextView mTabBtn;
-    private final TextView mClearBtn;
-    private final TextView mSettingsBtn;
-    private final TextView mSwitchImeBtn;
 
-    private final View mMidLine;
     private final LinearLayout mCandRow;
     private final LinearLayout mCandidateStrip;
     private final TextView mEmptyHint;
     private final TextView mPrevBtn;
     private final TextView mNextBtn;
-    private final TextView mExpandBtn;
 
     StatusCandidateBarView(SogouImeService ime, Context context) {
         super(context);
@@ -108,90 +103,64 @@ final class StatusCandidateBarView extends LinearLayout {
         // 整栏不再铺满宽度的底色，改由 20% 宽度的状态条自身带底色，避免看起来“没变短”
         setBackgroundColor(Color.TRANSPARENT);
 
-        // --- 状态栏（标签条宽度固定为系统窗口宽度的 20%，仅显示符号，不显示中文提示文字） ---
-        DisplayMetrics statusDm = getResources().getDisplayMetrics();
-        int statusBarWidthPx = Math.max(dp(STATUS_BAR_MIN_WIDTH_DP),
-                Math.round(statusDm.widthPixels * STATUS_BAR_WIDTH_RATIO));
-
-        // 整行：左侧 20% 宽标签条 + 紧随其后的提示词 + 右侧控制药丸
-        // 提示词不再放在 20% 窄条内部（那样会被徽章挤出可视区，看起来“提示词没有了”）
+        // --- 状态栏：只保留状态本身（中 / 。 / ⌨），整行靠右对齐 ---
         LinearLayout topRow = new LinearLayout(context);
         topRow.setOrientation(HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        topRow.setPadding(0, 0, dp(2), 0);
 
-        LinearLayout statusRow = new LinearLayout(context);
-        statusRow.setOrientation(HORIZONTAL);
-        statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(dp(6), dp(3), dp(4), dp(3));
+        // 虚拟键盘状态徽章（软键盘 / 蓝牙键盘），点一下切换软键盘显隐
+        mKbBadge = createPill(context, "软键盘", COLOR_PILL_BG, COLOR_ACCENT_GREEN);
+        mKbBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        mKbBadge.setOnClickListener(v -> ime.toggleKeyboardVisibilityMode());
+        mKbBadge.setOnLongClickListener(v -> {
+            ime.openImeSettingsPage();
+            return true;
+        });
+        topRow.addView(mKbBadge, marginRight(dp(4)));
+
+        // 当前声母/韵母状态（输入过程中实时更新，无输入时隐藏）
+        mComposeBadge = createPill(context, "", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
+        mComposeBadge.setVisibility(GONE);
+        mComposeBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        mComposeBadge.setMaxWidth(dp(190));
+        mComposeBadge.setSingleLine(true);
+        topRow.addView(mComposeBadge, marginRight(dp(4)));
 
         mModeBadge = createPill(context, "中", COLOR_ACCENT_BLUE, Color.WHITE);
         mModeBadge.setOnClickListener(v -> ime.toggleChineseEnglishMode());
-        statusRow.addView(mModeBadge, marginRight(dp(4)));
+        // 长按中/英 = 打开设置页
+        mModeBadge.setOnLongClickListener(v -> {
+            ime.openImeSettingsPage();
+            return true;
+        });
+        topRow.addView(mModeBadge, marginRight(dp(4)));
 
         mPunctBadge = createPill(context, "。", COLOR_PILL_BG, COLOR_TEXT_DARK);
-        mPunctBadge.setOnClickListener(v -> ime.togglePunctuationMode());
-        statusRow.addView(mPunctBadge, marginRight(dp(4)));
+        mPunctBadge.setOnClickListener(v -> ime.togglePunctuationWithHint());
+        topRow.addView(mPunctBadge, marginRight(dp(4)));
 
-        mDeviceBadge = createPill(context, "⌨", COLOR_PILL_BG, COLOR_TEXT_DARK);
-        mDeviceBadge.setOnClickListener(v -> ime.toggleKeyboardVisibilityMode());
-        statusRow.addView(mDeviceBadge, marginRight(dp(4)));
+        // 表情入口（状态栏常驻，蓝牙键盘模式下也能打开表情窗）
+        mEmojiBadge = createPill(context, "😀", COLOR_PILL_BG, COLOR_TEXT_DARK);
+        mEmojiBadge.setOnClickListener(v -> ime.showEmojiPicker());
+        topRow.addView(mEmojiBadge, marginRight(dp(4)));
 
-        mFollowBadge = createPill(context, "◎", COLOR_PILL_BG, COLOR_TEXT_DARK);
-        mFollowBadge.setOnClickListener(v -> ime.toggleFollowCursorMode());
-        statusRow.addView(mFollowBadge, marginRight(dp(5)));
+        // ⌨ = 切换系统输入法（长按 = 软键盘显隐，供蓝牙键盘用户临时呼出）
+        mDeviceBadge = createPill(context, "⌨", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
+        mDeviceBadge.setOnClickListener(v -> ime.showSystemImePicker());
+        mDeviceBadge.setOnLongClickListener(v -> {
+            ime.toggleKeyboardVisibilityMode();
+            return true;
+        });
+        topRow.addView(mDeviceBadge);
 
-        HorizontalScrollView statusScroll = new HorizontalScrollView(context);
-        statusScroll.setHorizontalScrollBarEnabled(false);
-        statusScroll.setFillViewport(false);
-        GradientDrawable statusBg = new GradientDrawable();
-        statusBg.setColor(COLOR_BAR_BG);
-        statusBg.setCornerRadius(dp(8));
-        statusBg.setStroke(dp(1), COLOR_DIVIDER);
-        statusScroll.setBackground(statusBg);
-        statusScroll.addView(statusRow, new FrameLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
-        topRow.addView(statusScroll, new LayoutParams(statusBarWidthPx, dp(STATUS_HEIGHT_DP)));
+        // 整行按内容收窄并靠右；状态栏不再占满宽度
+        LinearLayout.LayoutParams topLp = new LayoutParams(
+                LayoutParams.WRAP_CONTENT, dp(STATUS_HEIGHT_DP));
+        topLp.gravity = Gravity.END;
+        addView(topRow, topLp);
 
-        // 标签后的提示词：编码 · 双拼解码拼音。宽度按内容走（不撑满整行），过长才省略
-        mComposingPreview = new TextView(context);
-        mComposingPreview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        mComposingPreview.setTextColor(COLOR_ACCENT_BLUE);
-        mComposingPreview.setSingleLine(true);
-        mComposingPreview.setEllipsize(TextUtils.TruncateAt.END);
-        mComposingPreview.setGravity(Gravity.CENTER_VERTICAL);
-        mComposingPreview.setMaxWidth(dp(170));
-        LinearLayout.LayoutParams prevLp = new LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        prevLp.leftMargin = dp(6);
-        prevLp.rightMargin = dp(6);
-        topRow.addView(mComposingPreview, prevLp);
-
-        mTabBtn = createPill(context, "↹", 0xFFE8F0FE, COLOR_ACCENT_BLUE);
-        mTabBtn.setOnClickListener(v -> ime.handleTabCompletion());
-        topRow.addView(mTabBtn, marginRight(dp(4)));
-
-        mClearBtn = createPill(context, "✕", COLOR_PILL_BG, COLOR_TEXT_MUTED);
-        mClearBtn.setOnClickListener(v -> ime.resetComposingState(true));
-        topRow.addView(mClearBtn, marginRight(dp(4)));
-
-        mSettingsBtn = createPill(context, "⚙", COLOR_PILL_BG, COLOR_TEXT_DARK);
-        mSettingsBtn.setOnClickListener(v -> ime.openImeSettingsPage());
-        topRow.addView(mSettingsBtn, marginRight(dp(4)));
-
-        // 切换系统输入法入口（弹出系统输入法选择器）
-        mSwitchImeBtn = createPill(context, "⇄", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
-        mSwitchImeBtn.setOnClickListener(v -> ime.showSystemImePicker());
-        topRow.addView(mSwitchImeBtn);
-
-        // 整行按内容收窄（wrap_content），只有标签条本身是 20% 宽，不会再把状态栏拉成整条
-        addView(topRow, new LayoutParams(LayoutParams.WRAP_CONTENT, dp(STATUS_HEIGHT_DP)));
-
-        // 分隔线跟随状态条宽度，保持“短状态栏”的视觉
-        mMidLine = new View(context);
-        mMidLine.setBackgroundColor(COLOR_DIVIDER);
-        addView(mMidLine, new LayoutParams(statusBarWidthPx, 1));
-
-        // --- 候选词栏 ---
+        // --- 候选词栏：默认隐藏（候选词由光标跟随候选窗呈现），仅在候选窗无法显示时作为保底出现 ---
         mCandRow = new LinearLayout(context);
         mCandRow.setOrientation(HORIZONTAL);
         mCandRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -226,16 +195,21 @@ final class StatusCandidateBarView extends LinearLayout {
         mNextBtn.setOnClickListener(v -> ime.nextPage());
         mCandRow.addView(mNextBtn);
 
-        mExpandBtn = createNavBtn(context, "⌄");
-        mExpandBtn.setOnClickListener(v -> {
-            if (!ime.mAllCandidates.isEmpty() && ime.shouldShowSoftKeyboardKeys()) {
-                ime.mShowCandidateExpanded = !ime.mShowCandidateExpanded;
-                ime.refreshAllBars();
-            }
-        });
-        mCandRow.addView(mExpandBtn);
+        LayoutParams candLp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(CANDIDATE_HEIGHT_DP));
+        candLp.topMargin = dp(2);
+        addView(mCandRow, candLp);
+        mCandRow.setVisibility(GONE);
+    }
 
-        addView(mCandRow, new LayoutParams(LayoutParams.MATCH_PARENT, dp(CANDIDATE_HEIGHT_DP)));
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        // 状态栏高度锁死：恒为 STATUS_HEIGHT_DP；只有保底候选行出现时才额外加一行
+        int h = dp(STATUS_HEIGHT_DP);
+        if (mCandRow != null && mCandRow.getVisibility() == VISIBLE) {
+            h += dp(CANDIDATE_HEIGHT_DP) + dp(2);
+        }
+        setMeasuredDimension(getMeasuredWidth(), h);
     }
 
     private TextView createPill(Context ctx, String text, int bgColor, int fgColor) {
@@ -275,6 +249,25 @@ final class StatusCandidateBarView extends LinearLayout {
     }
 
     void refresh() {
+        // 虚拟键盘状态：软键盘显示中 / 已收起到蓝牙键盘
+        boolean softKeys = ime.shouldShowSoftKeyboardKeys();
+        if (softKeys) {
+            mKbBadge.setText("软键盘");
+            mKbBadge.setTextColor(COLOR_ACCENT_GREEN);
+        } else {
+            mKbBadge.setText(ime.mHardwareKeyboardActive ? "蓝牙键盘" : "软键盘收");
+            mKbBadge.setTextColor(COLOR_TEXT_MUTED);
+        }
+
+        // 当前声母/韵母状态
+        String composeStatus = ime.currentShuangpinStatus();
+        if (composeStatus.isEmpty()) {
+            mComposeBadge.setVisibility(GONE);
+        } else {
+            mComposeBadge.setText(composeStatus);
+            mComposeBadge.setVisibility(VISIBLE);
+        }
+
         // 中英模式徽章（点击可直接切换）
         mModeBadge.setText(ime.mIsChineseMode ? "中" : "EN");
         GradientDrawable modeBg = (GradientDrawable) mModeBadge.getBackground();
@@ -282,50 +275,32 @@ final class StatusCandidateBarView extends LinearLayout {
 
         // 标点徽章
         mPunctBadge.setText(ime.mChinesePunctuation ? "。" : ".");
-        mPunctBadge.setVisibility(ime.mIsChineseMode ? VISIBLE : GONE);
+        // 英文模式也常驻显示（英文固定半角），让用户始终能看到当前标点状态
+        mPunctBadge.setVisibility(VISIBLE);
+        mPunctBadge.setTextColor(ime.mIsChineseMode ? COLOR_TEXT_DARK : COLOR_TEXT_MUTED);
 
-        // 设备状态徽章（仅符号）
-        mDeviceBadge.setText(ime.shouldShowSoftKeyboardKeys() ? "⌨" : "⌨⊘");
+        // ⌨ 徽章：统一切换系统输入法（软键盘显隐移到长按），不再兼作设备状态显示
+        mDeviceBadge.setText("⌨");
+        boolean hwKeyboard = !ime.shouldShowSoftKeyboardKeys();
+        mDeviceBadge.setTextColor(hwKeyboard ? COLOR_TEXT_MUTED : COLOR_ACCENT_BLUE);
 
-        // 光标跟随开关徽章（仅符号）
-        mFollowBadge.setText(ime.mFollowCursorEnabled ? "◎" : "▣");
-        GradientDrawable followBg = (GradientDrawable) mFollowBadge.getBackground();
-        followBg.setColor(ime.mFollowCursorEnabled ? 0xFFE8F0FE : COLOR_PILL_BG);
-        mFollowBadge.setTextColor(ime.mFollowCursorEnabled ? COLOR_ACCENT_BLUE : COLOR_TEXT_DARK);
+        // 状态栏只显示状态：不显示编码/拼音提示词，高度锁死
 
-        // 编码与拼音实时预览
-        String raw = ime.mComposing.toString();
-        if (raw.isEmpty()) {
-            mComposingPreview.setText("");
-            mClearBtn.setVisibility(GONE);
-        } else {
-            if (ime.mIsChineseMode) {
-                String decoded = ime.mEngine.formatPinyinPreview(raw);
-                mComposingPreview.setText(raw + " · " + decoded);
-            } else {
-                mComposingPreview.setText(raw);
-            }
-            mClearBtn.setVisibility(VISIBLE);
-        }
-
-        Candidate def = ime.getDefaultPromptCandidate();
-        mTabBtn.setVisibility(def != null ? VISIBLE : GONE);
-        if (def != null) {
-            mTabBtn.setText("↹");
-        }
-
-        // 仅当光标悬浮窗确已展示时才折叠底部候选行；否则保持底部候选行可见作为保底
-        boolean hideBottomCandRow = ime.mCursorPopupActive
+        // 状态栏不再有底部候选行；只有当光标跟随候选窗没能显示（如无有效光标锚点、
+        // 或用户关掉了跟随）时，才把候选行作为保底显示出来，避免“只能打不能选”。
+        boolean popupShowing = ime.mCursorPopupActive
                 && ime.mCursorPopup != null
-                && ime.mCursorPopup.isShowing()
-                && !ime.mShowCandidateExpanded;
-        mMidLine.setVisibility(hideBottomCandRow ? GONE : VISIBLE);
-        mCandRow.setVisibility(hideBottomCandRow ? GONE : VISIBLE);
-        if (hideBottomCandRow) {
+                && ime.mCursorPopup.isShowing();
+        // 只有正在编码时才需要保底候选行；上屏完成后候选（联想词）不再占据任务栏，
+        // 保持状态栏高度恒定
+        boolean fallbackRow = !popupShowing && !ime.mShowCandidateExpanded
+                && ime.mComposing.length() > 0
+                && !ime.mCurrentPageCandidates.isEmpty();
+        mCandRow.setVisibility(fallbackRow ? VISIBLE : GONE);
+        if (!fallbackRow) {
             return;
         }
 
-        // 候选词填充（状态栏不再显示任何中文提示文案）
         if (ime.mCurrentPageCandidates.isEmpty()) {
             mCandidateStrip.removeAllViews();
             mEmptyHint.setText("");
@@ -337,7 +312,5 @@ final class StatusCandidateBarView extends LinearLayout {
 
         mPrevBtn.setTextColor(ime.hasPrevPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
         mNextBtn.setTextColor(ime.hasNextPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
-        mExpandBtn.setVisibility(ime.shouldShowSoftKeyboardKeys() && !ime.mAllCandidates.isEmpty() ? VISIBLE : GONE);
-        mExpandBtn.setText(ime.mShowCandidateExpanded ? "⌃" : "⌄");
     }
 }
