@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ai.flexibleKeyboard'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.ai.flexibleKeyboard"
+        minSdk 24
+        targetSdk 35
+        versionCode 3
+        versionName "1.2"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // Zero external dependencies: pure Android framework APIs so everything stays in a single Java file.
+}
