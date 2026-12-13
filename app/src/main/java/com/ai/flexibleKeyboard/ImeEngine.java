@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +64,9 @@ final class ImeEngine {
     /** 用户自造词/调频记忆：双拼串 -> (词 -> 额外加权) */
     private final LinkedHashMap<String, LinkedHashMap<String, Integer>> mUserLearned =
             new LinkedHashMap<>(64, 0.75f, true);
+
+    /** 用户主动删掉的词（编码 \u0001 词），持久化后不再出现在候选里 */
+    private final LinkedHashSet<String> mBlockedWords = new LinkedHashSet<>();
 
     /** 英文词库（统一小写） */
     private final List<EnEntry> mEnWords = new ArrayList<>();
@@ -1218,22 +1222,95 @@ final class ImeEngine {
     }
 
     void learnChinesePhrase(String shuangpinCode, String text) {
-        if (shuangpinCode == null || shuangpinCode.length() < 2 || text == null || text.isEmpty()) {
+        if (shuangpinCode == null || shuangpinCode.isEmpty() || text == null || text.isEmpty()) {
             return;
         }
         if (!codeFitsChineseText(shuangpinCode, text)) {
             return;
         }
-        LinkedHashMap<String, Integer> map = mUserLearned.get(shuangpinCode);
+        learnUserPhrase(shuangpinCode, text);
+    }
+
+    /**
+     * 直接写入用户词库（不校验编码与字数是否严格对应）。
+     * 用于「用户连续选多个单字一起上屏」这种组合：编码是各字编码的拼接，字数与音节数不一定对得上。
+     */
+    void learnUserPhrase(String code, String text) {
+        if (code == null || code.isEmpty() || text == null || text.isEmpty()) {
+            return;
+        }
+        // 单个字不进用户词库：只有「多个单字一起上屏」或整词才有价值
+        if (text.codePointCount(0, text.length()) < 2) {
+            return;
+        }
+        // 用户删过的词不许再被学习回来
+        if (isBlockedWord(code, text)) {
+            return;
+        }
+        LinkedHashMap<String, Integer> map = mUserLearned.get(code);
         if (map == null) {
             map = new LinkedHashMap<>();
-            mUserLearned.put(shuangpinCode, map);
+            mUserLearned.put(code, map);
         }
         int prev = map.containsKey(text) ? map.get(text) : 0;
         map.put(text, prev + 10);
         while (mUserLearned.size() > 120) {
             String oldestKey = mUserLearned.keySet().iterator().next();
             mUserLearned.remove(oldestKey);
+        }
+    }
+
+    // ---------------- 候选词删除（屏蔽词） ----------------
+
+    private static String blockKey(String code, String text) {
+        return code + '\u0001' + text;
+    }
+
+    boolean isBlockedWord(String code, String text) {
+        if (code == null || text == null || code.isEmpty() || text.isEmpty()) {
+            return false;
+        }
+        return mBlockedWords.contains(blockKey(code, text));
+    }
+
+    /** 用户在候选窗里删掉的词：从用户词库剔除，并记住不再出现（也不会被再次学习回来） */
+    void blockWord(String code, String text) {
+        if (code == null || text == null || code.isEmpty() || text.isEmpty()) {
+            return;
+        }
+        mBlockedWords.add(blockKey(code, text));
+        LinkedHashMap<String, Integer> map = mUserLearned.get(code);
+        if (map != null) {
+            map.remove(text);
+            if (map.isEmpty()) {
+                mUserLearned.remove(code);
+            }
+        }
+        while (mBlockedWords.size() > 500) {
+            java.util.Iterator<String> it = mBlockedWords.iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    String exportBlockedWords() {
+        StringBuilder sb = new StringBuilder();
+        for (String key : mBlockedWords) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(key);
+        }
+        return sb.toString();
+    }
+
+    void loadBlockedWords(String serialized) {
+        if (serialized == null || serialized.isEmpty()) {
+            return;
+        }
+        for (String item : serialized.split(";")) {
+            int sep = item.indexOf('\u0001');
+            if (sep > 0 && sep < item.length() - 1) {
+                mBlockedWords.add(item);
+            }
         }
     }
 
@@ -1262,6 +1339,14 @@ final class ImeEngine {
                     int score = Integer.parseInt(parts[2]);
                     // 清掉历史污染：编码与词对不上的记录直接丢弃（如 ks → 清空）
                     if (!codeFitsChineseText(code, text)) {
+                        continue;
+                    }
+                    // 已删除的词不再恢复
+                    if (mBlockedWords.contains(blockKey(code, text))) {
+                        continue;
+                    }
+                    // 旧版本误存的「单字」用户词直接丢弃
+                    if (text.codePointCount(0, text.length()) < 2) {
                         continue;
                     }
                     LinkedHashMap<String, Integer> map = mUserLearned.get(code);

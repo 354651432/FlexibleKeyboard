@@ -203,7 +203,13 @@ final class SoftKeyboardView extends View {
                 mKeys.add(k);
                 x2 += kw2 + gapX;
             }
-            KeyDef ingKey = new KeyDef("ing", "", CODE_ING, false, false);
+            KeyDef ingKey;
+            if (ime.mIsChineseMode && !ime.mFullPinyin) {
+                ingKey = new KeyDef("ing", "", CODE_ING, false, false);
+            } else {
+                // 全拼/英文不需要 ing 键：这个位置放引号（走成对补全，中文全角 “ ”）
+                ingKey = new KeyDef("\"", "", '"', false, false);
+            }
             ingKey.rect.set(x2, y2, x2 + kw2, y2 + rowH);
             mKeys.add(ingKey);
 

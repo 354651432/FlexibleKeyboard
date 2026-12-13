@@ -94,6 +94,10 @@ public class SogouImeService extends InputMethodService {
     private static final String PREF_FULL_PINYIN = "full_pinyin_v1";
     /** 英文模式：是否开启补全（空格/Tab 补全提示词） */
     private static final String PREF_EN_COMPLETION = "en_completion_v1";
+    /** 候选窗里 Ctrl+删除 删掉的词（编码\u0001词，分号分隔） */
+    private static final String PREF_BLOCKED_WORDS = "blocked_words_v1";
+    /** Ctrl+删除 二次确认的有效期（毫秒） */
+    private static final long PENDING_DELETE_WINDOW_MS = 10000L;
 
     /**
      * requestShowSelf 的强制显示标志位（SHOW_EXPLICIT | SHOW_IMPLICIT = 3）：
@@ -141,6 +145,26 @@ public class SogouImeService extends InputMethodService {
     int mSoftShiftState = SHIFT_OFF;
     boolean mHwShiftDown = false;
     boolean mHwCtrlDown = false;
+    /** Alt 码输入（仿 Windows：按住 Alt 敲十进制码点，松开 Alt 上屏该字符） */
+    private boolean mHwAltDown = false;
+    private final StringBuilder mHwAltCodeBuf = new StringBuilder();
+    /**
+     * Alt 码输入的兜底提交：按住 Alt 敲完数字后，有些 ROM 不会把 Alt 抬起事件交给输入法，
+     * 所以最后一位数字后 1.5 秒内没有新数字就自动提交，保证一定上屏。
+     */
+    private final android.os.Handler mAltHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable mAltCommitTask = new Runnable() {
+        @Override
+        public void run() {
+            commitAltCodePoint();
+        }
+    };
+
+    /** 候选窗 Ctrl+删除 的待确认状态：第一次按只提示，第二次按才真的删 */
+    private String mPendingDeleteCode = null;
+    private String mPendingDeleteText = null;
+    private long mPendingDeleteAt = 0L;
 
     /** 虚拟键盘子面板：0=字母(含双拼提示), 1=数字/符号 */
     int mKeyboardLayoutMode = 0;
@@ -195,6 +219,8 @@ public class SogouImeService extends InputMethodService {
             // 与 ensureLoaded 同锁，保证查询线程不会读到半成品词库
             synchronized (mEngine) {
                 mEngine.ensureLoaded();
+                // 先恢复「用户删掉的词」，再装载用户词库，删过的词不会被重新装回来
+                mEngine.loadBlockedWords(mPrefs.getString(PREF_BLOCKED_WORDS, ""));
                 mEngine.loadUserWords(mPrefs.getString(PREF_USER_WORDS, ""));
             }
         }, "ime-dict-loader").start();
@@ -448,6 +474,7 @@ public class SogouImeService extends InputMethodService {
     @Override
     public void onFinishInput() {
         super.onFinishInput();
+        flushSingleStreak();
         mHasValidCursorAnchor = false;
         mCurrentEditorInfo = null;
         dismissCursorPopup();
@@ -753,6 +780,10 @@ public class SogouImeService extends InputMethodService {
             refreshAllBars();
             return super.onKeyDown(keyCode, event);
         }
+        if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
+            mHwAltDown = true;
+            return super.onKeyDown(keyCode, event);
+        }
         if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
             mHwCtrlDown = true;
             return super.onKeyDown(keyCode, event);
@@ -811,7 +842,24 @@ public class SogouImeService extends InputMethodService {
             }
             return super.onKeyDown(keyCode, event);
         }
-        if (altOrMeta) {
+        if (altOrMeta || mHwAltDown) {
+            // Windows 式 Alt 码输入：按住 Alt 敲 0-9（主键盘或小键盘）累积十进制码点，
+            // 松开 Alt（或最后一位数字后 1.5 秒没有新数字）时把该码点对应的字符上屏
+            int d = digitFromKeyCode(keyCode);
+            if (d >= 0 && (mHwAltDown || event.isAltPressed())) {
+                if (mHwAltCodeBuf.length() < 8) {
+                    mHwAltCodeBuf.append((char) ('0' + d));
+                }
+                mAltHandler.removeCallbacks(mAltCommitTask);
+                mAltHandler.postDelayed(mAltCommitTask, 1500L);
+                swallow(keyCode);
+                return true;
+            }
+            // Alt 按着时敲了别的键：不吞，交给系统（Alt+Tab / Alt+F4 之类）
+            if (mHwAltCodeBuf.length() > 0) {
+                mHwAltCodeBuf.setLength(0);
+            }
+            mAltHandler.removeCallbacks(mAltCommitTask);
             return super.onKeyDown(keyCode, event);
         }
 
@@ -889,6 +937,12 @@ public class SogouImeService extends InputMethodService {
         if (keyCode == KeyEvent.KEYCODE_DEL) {
             if (mComposing.length() > 0) {
                 handleBackspace();
+                swallow(keyCode);
+                return true;
+            }
+            // 光标夹在自动补全的成对符号中间时，一次删掉左右两个
+            InputConnection pairIc = getCurrentInputConnection();
+            if (pairIc != null && deleteAutoPairAtCursor(pairIc)) {
                 swallow(keyCode);
                 return true;
             }
@@ -1050,6 +1104,11 @@ public class SogouImeService extends InputMethodService {
         if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             mHwShiftDown = false;
             refreshAllBars();
+        } else if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
+            mHwAltDown = false;
+            mAltHandler.removeCallbacks(mAltCommitTask);
+            commitAltCodePoint();
+            return true;
         } else if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
             mHwCtrlDown = false;
         }
@@ -1061,6 +1120,40 @@ public class SogouImeService extends InputMethodService {
 
     private void swallow(int keyCode) {
         mSwallowedKeyUps.add(keyCode);
+    }
+
+    /** 数字键（主键盘 0-9 / 小键盘 0-9）对应的数字，非数字键返回 -1 */
+    private int digitFromKeyCode(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
+            return keyCode - KeyEvent.KEYCODE_0;
+        }
+        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_0 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
+            return keyCode - KeyEvent.KEYCODE_NUMPAD_0;
+        }
+        return -1;
+    }
+
+    /** Alt 码输入收尾：把累积的十进制码点转成字符上屏 */
+    private void commitAltCodePoint() {
+        if (mHwAltCodeBuf.length() == 0) {
+            return;
+        }
+        String digits = mHwAltCodeBuf.toString();
+        mHwAltCodeBuf.setLength(0);
+        int cp;
+        try {
+            cp = Integer.parseInt(digits);
+        } catch (NumberFormatException e) {
+            return;
+        }
+        if (cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return;
+        }
+        if (mComposing.length() > 0) {
+            commitRawComposingDirectly();
+        }
+        mAutoSpacePending = false;
+        commitTextDirect(new String(Character.toChars(cp)));
     }
 
     private int mapKeyCodeToDigit1To9(int keyCode) {
@@ -1085,6 +1178,7 @@ public class SogouImeService extends InputMethodService {
     }
 
     void toggleChineseEnglishMode() {
+        flushSingleStreak();
         if (mComposing.length() > 0) {
             commitRawComposingDirectly();
         }
@@ -1160,7 +1254,8 @@ public class SogouImeService extends InputMethodService {
         mCurrentPageCandidates.clear();
         mPageIndex = 0;
         if (mSoftKeyboardView != null) {
-            mSoftKeyboardView.invalidate();
+            // 全拼下没有 ing 键，键帽要重建（该位置换成「，」）
+            mSoftKeyboardView.rebuildKeys();
         }
         refreshAllBars();
         showTransientHint(mFullPinyin ? "中文方案：全拼" : "中文方案：微软双拼");
@@ -1325,6 +1420,8 @@ public class SogouImeService extends InputMethodService {
     }
 
     void handleBackspace() {
+        // 退格说明「连续单字」的串断了
+        flushSingleStreak();
         // 表情窗打开时，删除键只负责退出表情窗（不删编辑器里的文字）
         if (mEmojiPopup != null && mEmojiPopup.isShowing()) {
             dismissEmojiPicker();
@@ -1333,7 +1430,13 @@ public class SogouImeService extends InputMethodService {
         if (mComposing.length() > 0) {
             mComposing.deleteCharAt(mComposing.length() - 1);
             if (mComposing.length() == 0) {
-                resetComposingState(true);
+                // 删到最后一个键时不要把它上屏：直接把编辑框里的编码抹掉
+                InputConnection ic = getCurrentInputConnection();
+                if (ic != null) {
+                    ic.setComposingText("", 1);
+                    ic.finishComposingText();
+                }
+                resetComposingState(false);
             } else {
                 updateComposingTextInEditor();
                 recomputeCandidates();
@@ -1346,7 +1449,7 @@ public class SogouImeService extends InputMethodService {
             CharSequence selected = ic.getSelectedText(0);
             if (!TextUtils.isEmpty(selected)) {
                 ic.commitText("", 1);
-            } else {
+            } else if (!deleteAutoPairAtCursor(ic)) {
                 ic.deleteSurroundingText(1, 0);
             }
         }
@@ -1363,6 +1466,13 @@ public class SogouImeService extends InputMethodService {
      */
     private void handleCtrlDelete() {
         mAutoSpacePending = false;
+        flushSingleStreak();
+        // 候选窗正在显示候选时：Ctrl+删除 = 删掉当前高亮那条候选词（带二次确认）
+        if (mComposing.length() > 0 && !mCurrentPageCandidates.isEmpty()) {
+            deleteSelectedCandidateWord();
+            return;
+        }
+        clearPendingDelete();
         InputConnection ic = getCurrentInputConnection();
         if (mComposing.length() > 0) {
             if (ic != null) {
@@ -1392,6 +1502,72 @@ public class SogouImeService extends InputMethodService {
         resetComposingState(false);
         // 词已删掉，提示词同步作废，避免下一次再按老词长去删
         mLastCommittedChinese = "";
+    }
+
+    /**
+     * 候选窗里的 Ctrl+删除：删掉「当前高亮的那条候选词」，二次确认后生效。
+     * 第一次按只提示，5 秒内再按同一条才真正删除（删掉后该编码下不再出现，也不会被重新学回来）。
+     */
+    private void deleteSelectedCandidateWord() {
+        Candidate cand;
+        String code;
+        if (mShowCandidateExpanded && mExpandedSel >= 0 && mExpandedSel < expandedVisibleCount()) {
+            // tab 形态：高亮在整张候选表里的下标
+            cand = mAllCandidates.get(mExpandedSel);
+            code = consumedCodeFor(cand);
+        } else {
+            int idx = Math.max(0, Math.min(mBarSel, mCurrentPageCandidates.size() - 1));
+            cand = mCurrentPageCandidates.get(idx);
+            code = consumedCodeFor(cand);
+        }
+        if (cand == null || code.isEmpty()) {
+            return;
+        }
+        String text = cand.text;
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean confirming = mPendingDeleteText != null
+                && mPendingDeleteText.equals(text)
+                && mPendingDeleteCode != null
+                && mPendingDeleteCode.equals(code)
+                && (now - mPendingDeleteAt) <= PENDING_DELETE_WINDOW_MS;
+        if (!confirming) {
+            mPendingDeleteCode = code;
+            mPendingDeleteText = text;
+            mPendingDeleteAt = now;
+            showTransientHint("再按一次 Ctrl+Delete 删除「" + text + "」");
+            return;
+        }
+        clearPendingDelete();
+        mEngine.blockWord(code, text);
+        saveBlockedWords();
+        saveUserWords();
+        mBarSel = 0;
+        mExpandedSel = 0;
+        recomputeCandidates();
+        showTransientHint("已删除「" + text + "」");
+    }
+
+    /** 一条候选实际吃掉的编码（编码为空时退回整段 composing） */
+    private String consumedCodeFor(Candidate cand) {
+        if (cand == null) {
+            return "";
+        }
+        if (cand.consumedKeys > 0 && cand.consumedKeys <= mComposing.length()) {
+            return mComposing.substring(0, cand.consumedKeys);
+        }
+        return mComposing.toString();
+    }
+
+    private void clearPendingDelete() {
+        mPendingDeleteCode = null;
+        mPendingDeleteText = null;
+        mPendingDeleteAt = 0L;
+    }
+
+    private void saveBlockedWords() {
+        if (mPrefs != null) {
+            mPrefs.edit().putString(PREF_BLOCKED_WORDS, mEngine.exportBlockedWords()).apply();
+        }
     }
 
     /** 计算 Ctrl+删除 需要往前删的字符数（至少 1） */
@@ -1561,6 +1737,51 @@ public class SogouImeService extends InputMethodService {
     private static boolean isPairedSymbol(char ch) {
         return ch == '(' || ch == '[' || ch == '{' || ch == '\'' || ch == '"'
                 || ch == ')' || ch == ']' || ch == '}' || ch == '<' || ch == '>';
+    }
+
+    /**
+     * 退格时，如果光标正好在两个成对符号中间（左半边在光标前、右半边紧跟光标后），
+     * 说明这对符号是自动补全出来的，一起删掉（IDE 行为）。
+     * 返回 true 表示已经删过，不需要再走普通退格。
+     */
+    private boolean deleteAutoPairAtCursor(InputConnection ic) {
+        CharSequence before = ic.getTextBeforeCursor(2, 0);
+        CharSequence after = ic.getTextAfterCursor(2, 0);
+        if (before == null || after == null || before.length() == 0 || after.length() == 0) {
+            return false;
+        }
+        char prev = before.charAt(before.length() - 1);
+        char next = after.charAt(0);
+        if (!isPairLeft(prev) || !isMatchingRight(prev, next)) {
+            return false;
+        }
+        ic.deleteSurroundingText(1, 1);
+        return true;
+    }
+
+    /** 可能是成对符号左半边的字符 */
+    private static boolean isPairLeft(char c) {
+        return c == '(' || c == '[' || c == '{' || c == '<' || c == '"' || c == '\''
+                || c == '（' || c == '【' || c == '｛' || c == '《' || c == '“' || c == '‘';
+    }
+
+    /** left 的右半边是不是 right */
+    private static boolean isMatchingRight(char left, char right) {
+        switch (left) {
+            case '(': return right == ')';
+            case '（': return right == '）';
+            case '[': return right == ']';
+            case '【': return right == '】';
+            case '{': return right == '}';
+            case '｛': return right == '｝';
+            case '<': return right == '>';
+            case '《': return right == '》';
+            case '"': return right == '"';
+            case '\'': return right == '\'';
+            case '“': return right == '”';
+            case '‘': return right == '’';
+            default: return false;
+        }
     }
 
     /**
@@ -1798,6 +2019,8 @@ public class SogouImeService extends InputMethodService {
     }
 
     void commitTextDirect(String text) {
+        // 直接上屏（标点/空格/英文字符/Alt 码等）说明「连续单字」的串断了
+        flushSingleStreak();
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
             ic.commitText(text, 1);
@@ -1831,6 +2054,8 @@ public class SogouImeService extends InputMethodService {
 
     private void recomputeCandidates() {
         mAllCandidates.clear();
+        // 候选集要重算了，「待确认删除」作废
+        clearPendingDelete();
         mPageIndex = 0;
         // 候选集变了，面板里的高亮回到第 1 条（面板本身保持展开状态）
         mExpandedSel = 0;
@@ -1844,6 +2069,8 @@ public class SogouImeService extends InputMethodService {
         } else if (mEnCompletion) {
             mAllCandidates.addAll(mEngine.queryEnglish(query));
         }
+        // 用户在候选窗里删掉的词不再出现
+        mAllCandidates.removeIf(c -> c == null || mEngine.isBlockedWord(consumedCodeFor(c), c.text));
         paginateCandidates();
         refreshAllBars();
     }
@@ -1862,6 +2089,56 @@ public class SogouImeService extends InputMethodService {
         commitCandidateInternal(cand, false);
     }
 
+    // ---------------------------------------------------------------- 用户词库：连续单字成词
+
+    /** 连续选中上屏的单字（多字拼起来才作为用户词入库） */
+    private final StringBuilder mStreakText = new StringBuilder();
+    private final StringBuilder mStreakCode = new StringBuilder();
+    private long mStreakAt = 0L;
+    /** 两次单字上屏之间超过这个时间就认为不在同一个词里 */
+    private static final long STREAK_WINDOW_MS = 10000L;
+
+    /** 中文候选上屏后的用户词库处理 */
+    private void onChineseCommitForUserDict(String consumedCode, String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        boolean singleChar = text.codePointCount(0, text.length()) == 1 && isCjkChar(text.charAt(0));
+        if (!singleChar) {
+            // 选的是整词：先把之前攒的单字落库，再把这个词本身记为用户词
+            flushSingleStreak();
+            mEngine.learnChinesePhrase(consumedCode, text);
+            saveUserWords();
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (mStreakText.length() > 0 && now - mStreakAt > STREAK_WINDOW_MS) {
+            flushSingleStreak();
+        }
+        mStreakText.append(text);
+        mStreakCode.append(consumedCode);
+        mStreakAt = now;
+    }
+
+    /** 把连续选中的多个单字作为一个词写入用户词库（单个字不入库） */
+    private void flushSingleStreak() {
+        if (mStreakText.length() == 0) {
+            return;
+        }
+        String text = mStreakText.toString();
+        String code = mStreakCode.toString();
+        int count = text.codePointCount(0, text.length());
+        mStreakText.setLength(0);
+        mStreakCode.setLength(0);
+        mStreakAt = 0L;
+        if (count < 2) {
+            return;
+        }
+        // 用户明确选出来的组合，不再校验编码与字数是否严格对应
+        mEngine.learnUserPhrase(code, text);
+        saveUserWords();
+    }
+
     private void commitCandidateInternal(Candidate cand, boolean fromPunctuation) {
         if (cand == null) {
             return;
@@ -1873,11 +2150,12 @@ public class SogouImeService extends InputMethodService {
             }
             if (cand.consumedKeys > 0 && cand.consumedKeys <= mComposing.length()) {
                 String consumedCode = mComposing.substring(0, cand.consumedKeys);
-                mEngine.learnChinesePhrase(consumedCode, cand.text);
+                // 用户词库：连续选「单字」上屏时先攒着，攒够两个字以上再把整串作为一个词入库；
+                // 选整词上屏则直接作为用户词学习
+                onChineseCommitForUserDict(consumedCode, cand.text);
                 // 候选词动态调频：记录上屏次数与位次，落 SQLite
                 int pos = mAllCandidates.indexOf(cand);
                 mEngine.recordPick(consumedCode, cand.text, pos < 0 ? 0 : pos);
-                saveUserWords();
                 mComposing.delete(0, cand.consumedKeys);
             } else {
                 mComposing.setLength(0);
@@ -2078,6 +2356,8 @@ public class SogouImeService extends InputMethodService {
         if (mAllCandidates.isEmpty()) {
             return;
         }
+        // 换了高亮的那条候选，之前「待确认删除」就作废
+        clearPendingDelete();
         boolean rowMove = Math.abs(delta) > 1;
         if (!mShowCandidateExpanded) {
             // bar 形态
