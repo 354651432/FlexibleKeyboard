@@ -94,10 +94,13 @@ public class SogouImeService extends InputMethodService {
     private static final String PREF_FULL_PINYIN = "full_pinyin_v1";
     /** 英文模式：是否开启补全（空格/Tab 补全提示词） */
     private static final String PREF_EN_COMPLETION = "en_completion_v1";
-    /** 候选窗里 Ctrl+删除 删掉的词（编码\u0001词，分号分隔） */
+    /** 候选窗里 Shift+Backspace 删掉的词（编码\u0001词，分号分隔） */
     private static final String PREF_BLOCKED_WORDS = "blocked_words_v1";
-    /** Ctrl+删除 二次确认的有效期（毫秒） */
+    /** Shift+Backspace 二次确认的有效期（毫秒） */
     private static final long PENDING_DELETE_WINDOW_MS = 10000L;
+
+    /** 复用的轻提示 Toast，保证同一时刻只显示最新一条提示 */
+    private Toast mHintToast;
 
     /**
      * requestShowSelf 的强制显示标志位（SHOW_EXPLICIT | SHOW_IMPLICIT = 3）：
@@ -161,7 +164,7 @@ public class SogouImeService extends InputMethodService {
         }
     };
 
-    /** 候选窗 Ctrl+删除 的待确认状态：第一次按只提示，第二次按才真的删 */
+    /** 候选窗 Shift+Backspace 的待确认状态：第一次按只提示，第二次按才真的删 */
     private String mPendingDeleteCode = null;
     private String mPendingDeleteText = null;
     private long mPendingDeleteAt = 0L;
@@ -775,6 +778,14 @@ public class SogouImeService extends InputMethodService {
             requestShowSelf(0);
         }
 
+        // 虚拟键盘展开时，蓝牙键盘的每一次有效敲击都让对应虚拟键亮一下（按压缩放 + 水波）
+        // 带 Ctrl/Alt/Meta 的组合键不算正常输入，不触发联动
+        if (mSoftKeyboardView != null && mSoftKeyboardView.getVisibility() == View.VISIBLE
+                && !mHwCtrlDown && !event.isCtrlPressed()
+                && !mHwAltDown && !event.isAltPressed() && !event.isMetaPressed()) {
+            mSoftKeyboardView.flashHardwareKey(keyCode);
+        }
+
         if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             mHwShiftDown = true;
             refreshAllBars();
@@ -822,12 +833,6 @@ public class SogouImeService extends InputMethodService {
                 swallow(keyCode);
                 return true;
             }
-            // Ctrl+删除：连同当前编码一起清掉，候选不能残留
-            if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-                handleCtrlDelete();
-                swallow(keyCode);
-                return true;
-            }
             if (keyCode == KeyEvent.KEYCODE_P) {
                 // Ctrl+P 与 ↑ 同义：上一行；已在第一列时收起 tab
                 moveCandidateSelection(-EXPANDED_COLS);
@@ -840,10 +845,31 @@ public class SogouImeService extends InputMethodService {
                 swallow(keyCode);
                 return true;
             }
+            if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+                // Ctrl+Backspace：把整段编码连同候选一起清掉，删完不能还挂着候选窗
+                clearComposingAndCandidates();
+                swallow(keyCode);
+                return true;
+            }
             return super.onKeyDown(keyCode, event);
         }
+        // Shift + Backspace：删「词」（候选词带二次确认；无候选时按整词删除）
+        if (shiftPressed && (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)) {
+            handleWordDelete();
+            swallow(keyCode);
+            return true;
+        }
         if (altOrMeta || mHwAltDown) {
-            // Windows 式 Alt 码输入：按住 Alt 敲 0-9（主键盘或小键盘）累积十进制码点，
+            // Alt+Backspace：与 Ctrl+Backspace 行为一致——编码和候选一起清掉，不留候选窗
+            if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
+                if (mHwAltCodeBuf.length() > 0) {
+                    mHwAltCodeBuf.setLength(0);
+                    mAltHandler.removeCallbacks(mAltCommitTask);
+                }
+                clearComposingAndCandidates();
+                swallow(keyCode);
+                return true;
+            }
             // 松开 Alt（或最后一位数字后 1.5 秒没有新数字）时把该码点对应的字符上屏
             int d = digitFromKeyCode(keyCode);
             if (d >= 0 && (mHwAltDown || event.isAltPressed())) {
@@ -1280,7 +1306,13 @@ public class SogouImeService extends InputMethodService {
     /** 轻量提示（不抢焦点、不影响输入），用于 Ctrl+. 这类没有界面回显的切换 */
     void showTransientHint(String text) {
         try {
-            Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+            // 复用同一个 Toast：连按两次 Shift+Backspace 时，「再按一次…」要被「已删除…」立刻替换掉，
+            // 否则新提示排在旧提示后面，看起来像没生效
+            if (mHintToast != null) {
+                mHintToast.cancel();
+            }
+            mHintToast = Toast.makeText(this, text, Toast.LENGTH_SHORT);
+            mHintToast.show();
         } catch (Exception ignored) {
         }
     }
@@ -1460,14 +1492,32 @@ public class SogouImeService extends InputMethodService {
     }
 
     /**
-     * Ctrl + 删除键：按「词」删。
+     * Ctrl+Backspace / Alt+Backspace 共用：丢掉整段编码并清空候选，删完不能还挂着候选条。
+     * 没有编码时退化为删编辑器里的一个字符。
+     */
+    private void clearComposingAndCandidates() {
+        clearPendingDelete();
+        InputConnection ic = getCurrentInputConnection();
+        if (mComposing.length() > 0) {
+            if (ic != null) {
+                ic.setComposingText("", 1);
+                ic.finishComposingText();
+            }
+        } else if (ic != null) {
+            ic.deleteSurroundingText(1, 0);
+        }
+        resetComposingState(false);
+    }
+
+    /**
+     * Shift + Backspace：按「词」删。
      * - 有编码：整段编码直接丢弃（不能删成半截拼音），候选一并清空
      * - 无编码：中文整词（最近上屏的候选）优先，英文删到上一个空格，纯标点/汉字退化为删一个字
      */
-    private void handleCtrlDelete() {
+    private void handleWordDelete() {
         mAutoSpacePending = false;
         flushSingleStreak();
-        // 候选窗正在显示候选时：Ctrl+删除 = 删掉当前高亮那条候选词（带二次确认）
+        // 候选窗正在显示候选时：Shift+Backspace = 删掉当前高亮那条候选词（带二次确认）
         if (mComposing.length() > 0 && !mCurrentPageCandidates.isEmpty()) {
             deleteSelectedCandidateWord();
             return;
@@ -1482,7 +1532,7 @@ public class SogouImeService extends InputMethodService {
             }
             resetComposingState(false);
             // 注意：不清 mLastCommittedChinese —— 它是「已上屏的那个词」，和残留编码无关，
-            // 清掉会导致下一次 Ctrl+删除 找不到词边界，只能删一个字
+            // 清掉会导致下一次 Shift+Backspace 找不到词边界，只能删一个字
             return;
         }
         if (ic == null) {
@@ -1505,7 +1555,7 @@ public class SogouImeService extends InputMethodService {
     }
 
     /**
-     * 候选窗里的 Ctrl+删除：删掉「当前高亮的那条候选词」，二次确认后生效。
+     * 候选窗里的 Shift+Backspace：删掉「当前高亮的那条候选词」，二次确认后生效。
      * 第一次按只提示，5 秒内再按同一条才真正删除（删掉后该编码下不再出现，也不会被重新学回来）。
      */
     private void deleteSelectedCandidateWord() {
@@ -1534,7 +1584,7 @@ public class SogouImeService extends InputMethodService {
             mPendingDeleteCode = code;
             mPendingDeleteText = text;
             mPendingDeleteAt = now;
-            showTransientHint("再按一次 Ctrl+Delete 删除「" + text + "」");
+            showTransientHint("再按一次 Shift+Backspace 删除「" + text + "」");
             return;
         }
         clearPendingDelete();
@@ -1570,7 +1620,7 @@ public class SogouImeService extends InputMethodService {
         }
     }
 
-    /** 计算 Ctrl+删除 需要往前删的字符数（至少 1） */
+    /** 计算 Shift+Backspace 需要往前删的字符数（至少 1） */
     private int measureWordDeleteLength(InputConnection ic, String hint) {
         CharSequence cs = ic.getTextBeforeCursor(128, 0);
         if (cs == null || cs.length() == 0) {
@@ -1913,6 +1963,18 @@ public class SogouImeService extends InputMethodService {
             return after == null || after.length() == 0;
         }
         return false;
+    }
+
+    /** 虚拟键盘上横向滑动时用：把光标向左/右挪一格（有未上屏编码时不动，避免打断输入） */
+    void moveCursorByOne(boolean right) {
+        if (mComposing.length() > 0) {
+            return;
+        }
+        int keyCode = right ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+        if (isCursorAtEditorEdge(keyCode)) {
+            return;
+        }
+        sendEditorArrow(keyCode, false);
     }
 
     /** 给编辑器发方向键；extend = 按住 Shift 时的选区扩展 */

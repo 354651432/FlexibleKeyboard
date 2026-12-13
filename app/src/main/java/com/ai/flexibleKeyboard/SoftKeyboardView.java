@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
 import android.text.SpannableString;
@@ -113,8 +114,61 @@ final class SoftKeyboardView extends View {
     private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mLabelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mFxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private int mLastWidth = 0;
+
+    // ---- 按键动效：按下缩放 + 触点扩散水波 + 抬手闪光（纯时间驱动，不引第三方动画库） ----
+    /** 按下水波时长 */
+    private static final long FX_RIPPLE_MS = 320L;
+    /** 抬手闪光时长 */
+    private static final long FX_FLASH_MS = 150L;
+    /** 按下键缩放回落时长 */
+    private static final long FX_POP_MS = 90L;
+    /** 同时存在的特效上限，防止连按时堆积 */
+    private static final int FX_MAX = 8;
+
+    private static final class KeyFx {
+        final RectF rect;
+        final float originX;
+        final float originY;
+        final long start;
+        final long duration;
+        final boolean ripple;
+        /** 水波颜色：白底键用蓝波，蓝色主键/选中态用白波 */
+        final int color;
+
+        KeyFx(RectF rect, float originX, float originY, long start, long duration, boolean ripple,
+              int color) {
+            this.rect = rect;
+            this.originX = originX;
+            this.originY = originY;
+            this.start = start;
+            this.duration = duration;
+            this.ripple = ripple;
+            this.color = color;
+        }
+    }
+
+    private final List<KeyFx> mFxList = new ArrayList<>();
+    private long mPressAt = 0L;
+
+    // ---- 硬件（蓝牙）键盘按键映射到虚拟键的联动高亮 ----
+    /** 蓝牙键盘敲一下，对应虚拟键保持"按下"高亮的时长 */
+    private static final long HW_PRESS_MS = 110L;
+    private KeyDef mHwKey = null;
+    private long mHwAt = 0L;
+
+    // ---- 键盘上横向滑动移动光标 ----
+    /** 横向滑动超过该距离（dp）判定为"滑光标"而不是点键 */
+    private static final int CURSOR_DRAG_SLOP_DP = 22;
+    /** 每滑动该距离（dp）光标走一格 */
+    private static final int CURSOR_DRAG_STEP_DP = 10;
+    private boolean mCursorDragging = false;
+    private float mDownX = 0f;
+    private float mDownY = 0f;
+    private float mLastMoveX = 0f;
+    private float mDragAccum = 0f;
 
     SoftKeyboardView(SogouImeService ime, Context context) {
         super(context);
@@ -346,10 +400,23 @@ final class SoftKeyboardView extends View {
         mHintPaint.setColor(0xFF7C8B9E);
         mHintPaint.setTextSize(sp(9.5f));
 
+        long now = SystemClock.uptimeMillis();
+        // 过期特效清理
+        mFxList.removeIf(fx -> now - fx.start > fx.duration + 16L);
+
         for (KeyDef k : mKeys) {
-            boolean pressed = (k == mActiveKey);
-            RectF shadowRect = new RectF(k.rect.left, k.rect.top + dp(1.5f),
-                    k.rect.right, k.rect.bottom + dp(1.5f));
+            boolean pressed = (k == mActiveKey) || (k == mHwKey && now - mHwAt < HW_PRESS_MS);
+            // 按下时轻微内缩（90ms 内回到常态），做出"按下去"的手感
+            float inset = 0f;
+            if (pressed) {
+                float popT = Math.min(1f, (now - mPressAt) / (float) FX_POP_MS);
+                inset = dp(1.7f) * (1f - popT * popT);
+            }
+            RectF body = inset > 0.01f ? new RectF(k.rect.left + inset, k.rect.top + inset,
+                    k.rect.right - inset, k.rect.bottom - inset) : k.rect;
+
+            RectF shadowRect = new RectF(body.left, body.top + dp(1.5f),
+                    body.right, body.bottom + dp(1.5f));
             canvas.drawRoundRect(shadowRect, radius, radius, mShadowPaint);
 
             int bg;
@@ -365,7 +432,7 @@ final class SoftKeyboardView extends View {
                 bg = COLOR_KEY_BG;
             }
             mBgPaint.setColor(bg);
-            canvas.drawRoundRect(k.rect, radius, radius, mBgPaint);
+            canvas.drawRoundRect(body, radius, radius, mBgPaint);
 
             // 绘制主标签
             String text = resolveDisplayLabel(k);
@@ -375,8 +442,8 @@ final class SoftKeyboardView extends View {
             mLabelPaint.setTypeface((k.isPrimary || k.code == CODE_SPACE)
                     ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             Paint.FontMetrics fm = mLabelPaint.getFontMetrics();
-            float cy = k.rect.centerY() - (fm.ascent + fm.descent) / 2f;
-            canvas.drawText(text, k.rect.centerX(), cy, mLabelPaint);
+            float cy = body.centerY() - (fm.ascent + fm.descent) / 2f;
+            canvas.drawText(text, body.centerX(), cy, mLabelPaint);
 
             // 中文双拼模式下，键位提示随输入位置动态切换：
             // 编码长度为偶数（第 1、3、5… 次按键）提示声母；为奇数（第 2、4、6… 次）提示韵母。
@@ -386,9 +453,149 @@ final class SoftKeyboardView extends View {
                 String hint = expectInitial ? initialHintOf(k) : k.shuangpinHint;
                 if (!hint.isEmpty()) {
                     mHintPaint.setColor(expectInitial ? 0xFF9AA7B8 : 0xFF7C8B9E);
-                    canvas.drawText(hint, k.rect.right - dp(3), k.rect.top + dp(11), mHintPaint);
+                    canvas.drawText(hint, body.right - dp(3), body.top + dp(11), mHintPaint);
                 }
             }
+        }
+
+        drawKeyEffects(canvas, now);
+
+        // 特效未播完 / 按下缩放未走完时继续逐帧刷新
+        if (!mFxList.isEmpty() || (mActiveKey != null && now - mPressAt < FX_POP_MS)
+                || (mHwKey != null && now - mHwAt < HW_PRESS_MS)) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    /**
+     * 蓝牙/物理键盘敲键时，让虚拟键盘上对应的键也亮一下（外接键盘与软键盘同时可见的场景）。
+     * 只做视觉反馈，不影响按键逻辑。
+     */
+    void flashHardwareKey(int keyCode) {
+        if (getVisibility() != VISIBLE || mKeys.isEmpty()) {
+            return;
+        }
+        int virtualCode = virtualCodeOfKeyCode(keyCode);
+        if (virtualCode == Integer.MIN_VALUE) {
+            return;
+        }
+        KeyDef target = findKeyByCode(virtualCode);
+        // 同一个按键在不同布局下 code 不同，需要回退匹配：
+        // 双拼布局里 L 右侧那个键不是 ';' 而是专用的 CODE_ING；全拼/英文布局里同位置是引号 '"' 键
+        if (target == null && virtualCode == ';') {
+            target = findKeyByCode(CODE_ING);
+        }
+        if (target == null && virtualCode == '\'') {
+            target = findKeyByCode('"');
+        }
+        if (target == null) {
+            return;
+        }
+        mHwKey = target;
+        mHwAt = SystemClock.uptimeMillis();
+        addKeyFx(target, target.rect.centerX(), target.rect.centerY(), true);
+        invalidate();
+    }
+
+    private KeyDef findKeyByCode(int code) {
+        for (KeyDef k : mKeys) {
+            if (k.code == code) {
+                return k;
+            }
+        }
+        return null;
+    }
+
+    /** Android 硬件键码 → 虚拟键的 code（未覆盖的键返回 Integer.MIN_VALUE，不产生联动） */
+    private int virtualCodeOfKeyCode(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_A && keyCode <= KeyEvent.KEYCODE_Z) {
+            return 'a' + (keyCode - KeyEvent.KEYCODE_A);
+        }
+        if (keyCode >= KeyEvent.KEYCODE_0 && keyCode <= KeyEvent.KEYCODE_9) {
+            return '0' + (keyCode - KeyEvent.KEYCODE_0);
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_SPACE:
+                return CODE_SPACE;
+            case KeyEvent.KEYCODE_DEL:
+            case KeyEvent.KEYCODE_FORWARD_DEL:
+                return CODE_BACKSPACE;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                return CODE_ENTER;
+            case KeyEvent.KEYCODE_SHIFT_LEFT:
+            case KeyEvent.KEYCODE_SHIFT_RIGHT:
+                return CODE_SHIFT;
+            case KeyEvent.KEYCODE_COMMA:
+                return ',';
+            case KeyEvent.KEYCODE_PERIOD:
+                return '.';
+            case KeyEvent.KEYCODE_SEMICOLON:
+                return ';';
+            case KeyEvent.KEYCODE_APOSTROPHE:
+                return '\'';
+            case KeyEvent.KEYCODE_GRAVE:
+                return '`';
+            case KeyEvent.KEYCODE_LEFT_BRACKET:
+                return '[';
+            case KeyEvent.KEYCODE_RIGHT_BRACKET:
+                return ']';
+            case KeyEvent.KEYCODE_BACKSLASH:
+                return '\\';
+            case KeyEvent.KEYCODE_SLASH:
+                return '/';
+            case KeyEvent.KEYCODE_MINUS:
+                return '-';
+            case KeyEvent.KEYCODE_EQUALS:
+                return '=';
+            default:
+                return Integer.MIN_VALUE;
+        }
+    }
+
+    /** 绘制按下水波与抬手闪光：都裁剪在按键圆角范围内，颜色跟随键帽深浅取蓝或白 */
+    private void drawKeyEffects(Canvas canvas, long now) {
+        if (mFxList.isEmpty()) return;
+        float radius = dp(6);
+        for (KeyFx fx : mFxList) {
+            long age = now - fx.start;
+            if (age < 0 || age > fx.duration) continue;
+            float t = Math.min(1f, age / (float) fx.duration);
+            RectF r = fx.rect;
+
+            canvas.save();
+            canvas.clipRect(r);
+            int base = fx.color;
+            if (fx.ripple) {
+                // 触点处向外扩散的实心圆，透明度线性衰减
+                int alpha = (int) ((1f - t) * 130f);
+                if (alpha > 0) {
+                    float maxR = (float) Math.hypot(r.width(), r.height()) / 2f;
+                    float ease = 1f - (1f - t) * (1f - t);
+                    mFxPaint.setStyle(Paint.Style.FILL);
+                    mFxPaint.setColor((alpha << 24) | (base & 0x00FFFFFF));
+                    canvas.drawCircle(fx.originX, fx.originY, Math.max(dp(1), maxR * ease), mFxPaint);
+                }
+                // 外圈描边，让水波边缘更清晰
+                int edgeAlpha = (int) ((1f - t) * 170f);
+                if (edgeAlpha > 0) {
+                    float maxR = (float) Math.hypot(r.width(), r.height()) / 2f;
+                    float ease = 1f - (1f - t) * (1f - t);
+                    mFxPaint.setStyle(Paint.Style.STROKE);
+                    mFxPaint.setStrokeWidth(dp(1.5f));
+                    mFxPaint.setColor((edgeAlpha << 24) | (base & 0x00FFFFFF));
+                    canvas.drawCircle(fx.originX, fx.originY, Math.max(dp(1), maxR * ease), mFxPaint);
+                    mFxPaint.setStyle(Paint.Style.FILL);
+                }
+            } else {
+                // 抬手整键闪光
+                int alpha = (int) ((1f - t) * 90f);
+                if (alpha > 0) {
+                    mFxPaint.setColor((alpha << 24) | (base & 0x00FFFFFF));
+                    canvas.drawRoundRect(r, radius, radius, mFxPaint);
+                }
+            }
+            canvas.restore();
         }
     }
 
@@ -448,6 +655,15 @@ final class SoftKeyboardView extends View {
 
         if (action == MotionEvent.ACTION_DOWN) {
             mActiveKey = findKey(x, y);
+            mPressAt = SystemClock.uptimeMillis();
+            mDownX = x;
+            mDownY = y;
+            mLastMoveX = x;
+            mDragAccum = 0f;
+            mCursorDragging = false;
+            if (mActiveKey != null) {
+                addKeyFx(mActiveKey, x, y, true);
+            }
             if (mActiveKey != null && mActiveKey.code == CODE_BACKSPACE) {
                 mRepeatHandler.removeCallbacks(mBackspaceRepeater);
                 mRepeatHandler.postDelayed(mBackspaceRepeater, 380);
@@ -455,29 +671,85 @@ final class SoftKeyboardView extends View {
             invalidate();
             return true;
         } else if (action == MotionEvent.ACTION_MOVE) {
+            // 横向滑过一定距离：改成"滑动移动光标"，不再当作按键（不选词、不误触）
+            if (!mCursorDragging) {
+                float dx = x - mDownX;
+                float dy = y - mDownY;
+                if (Math.abs(dx) > dp(CURSOR_DRAG_SLOP_DP) && Math.abs(dx) > Math.abs(dy)) {
+                    mCursorDragging = true;
+                    mActiveKey = null;
+                    mPressAt = 0L;
+                    mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+                    mLastMoveX = x;
+                    mDragAccum = 0f;
+                    invalidate();
+                    return true;
+                }
+            }
+            if (mCursorDragging) {
+                float step = dp(CURSOR_DRAG_STEP_DP);
+                mDragAccum += x - mLastMoveX;
+                mLastMoveX = x;
+                while (Math.abs(mDragAccum) >= step) {
+                    boolean right = mDragAccum > 0;
+                    mDragAccum -= right ? step : -step;
+                    ime.moveCursorByOne(right);
+                }
+                return true;
+            }
             KeyDef hit = findKey(x, y);
             if (hit != mActiveKey) {
                 mRepeatHandler.removeCallbacks(mBackspaceRepeater);
                 mActiveKey = hit;
+                mPressAt = SystemClock.uptimeMillis();
+                if (hit != null) {
+                    addKeyFx(hit, x, y, true);
+                }
                 invalidate();
             }
             return true;
         } else if (action == MotionEvent.ACTION_UP) {
             mRepeatHandler.removeCallbacks(mBackspaceRepeater);
             KeyDef target = findKey(x, y);
+            boolean wasDragging = mCursorDragging;
             mActiveKey = null;
-            invalidate();
-            if (target != null) {
+            mPressAt = 0L;
+            mCursorDragging = false;
+            mDragAccum = 0f;
+            // 滑光标之后抬手不算点键
+            if (target != null && !wasDragging) {
+                addKeyFx(target, x, y, false);
                 dispatchSoftKey(target);
             }
+            invalidate();
             return true;
         } else if (action == MotionEvent.ACTION_CANCEL) {
             mRepeatHandler.removeCallbacks(mBackspaceRepeater);
             mActiveKey = null;
+            mPressAt = 0L;
+            mCursorDragging = false;
+            mDragAccum = 0f;
             invalidate();
             return true;
         }
         return super.onTouchEvent(event);
+    }
+
+    /** 登记一个按键特效：ripple=true 为按下水波，false 为抬手闪光 */
+    private void addKeyFx(KeyDef k, float x, float y, boolean ripple) {
+        if (k == null) return;
+        float ox = Math.max(k.rect.left, Math.min(k.rect.right, x));
+        float oy = Math.max(k.rect.top, Math.min(k.rect.bottom, y));
+        long now = SystemClock.uptimeMillis();
+        boolean lightKey = k.isPrimary
+                || (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+        int color = lightKey ? 0xFFFFFFFF : COLOR_ACCENT_BLUE;
+        mFxList.add(new KeyFx(new RectF(k.rect), ox, oy, now,
+                ripple ? FX_RIPPLE_MS : FX_FLASH_MS, ripple, color));
+        while (mFxList.size() > FX_MAX) {
+            mFxList.remove(0);
+        }
+        postInvalidateOnAnimation();
     }
 
     private KeyDef findKey(float x, float y) {
