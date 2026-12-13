@@ -148,8 +148,10 @@ final class ImeEngine {
         if (mLoaded) {
             return;
         }
+        long t0 = System.currentTimeMillis();
         loadZhDictFile();
         loadSogouDictFile();
+        loadWikiNamesFile();
         loadUserDictFile();
         loadEnDictFile();
         loadNextSuggestionsFile();
@@ -161,6 +163,9 @@ final class ImeEngine {
             }
         }
         mLoaded = true;
+        android.util.Log.d("ImeEngine", "dict loaded in "
+                + (System.currentTimeMillis() - t0) + "ms, words=" + mPinyinWords.size()
+                + ", chars=" + mPinyinChars.size());
     }
 
     private void sortDictionaries() {
@@ -318,11 +323,37 @@ final class ImeEngine {
     }
 
     /**
+     * 全拼模式下的可读拼音提示：把连写的全拼按合法音节切开，如 "qingkongce" → "qing'kong'ce"。
+     * 优先最长匹配；切不动时原样保留剩余字母，保证提示永不为空。
+     */
+    private String formatFullPinyinPreview(String raw) {
+        String code = raw.toLowerCase(Locale.ROOT);
+        ensureLoaded();
+        FullSplit sp = splitFullPinyin(code);
+        if (sp.syllables.isEmpty()) {
+            // 只敲了半截声母，原样显示
+            return code;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sp.syllables.size(); i++) {
+            if (i > 0) sb.append('\'');
+            sb.append(sp.syllables.get(i));
+        }
+        if (!sp.tail.isEmpty()) {
+            sb.append('\'').append(sp.tail);
+        }
+        return sb.toString();
+    }
+
+    /**
      * 格式化双拼解码后的可读拼音提示（显示在候选栏上方，如 "ni'hao'..."）
      */
     String formatPinyinPreview(String raw) {
         if (raw == null || raw.isEmpty()) {
             return "";
+        }
+        if (mFullPinyin) {
+            return formatFullPinyinPreview(raw);
         }
         StringBuilder sb = new StringBuilder();
         int len = raw.length();
@@ -402,6 +433,9 @@ final class ImeEngine {
             }
         }
 
+        // 用户已记忆的词排完之后的位置：尾部声母补全从这里插入，排在其他候选前面
+        int tailInsertPos = results.size();
+
         // 1. 尾部存在奇数声母键时，增加 "已有音节 + 尾部声母" 的词组/句子补全提示
         if (hasTrailingOdd) {
             char oddChar = code.charAt(len - 1);
@@ -468,6 +502,44 @@ final class ImeEngine {
             }
         }
 
+        // 4b. 尾部半截声母（奇数长度）的补全：已敲完的音节 + 以该声母开头的下一音节，
+        //     如 t;hk|d → ting'hao + d 开头 → 挺好的 / 听好的 …
+        //     pairs == 1 的情况在第 1 步已用首音节词表处理，这里覆盖 2 音节及以上。
+        //     注意必须放在整词/整句候选之后：兜底要靠 results 里已经算好的前缀渲染结果
+        if (hasTrailingOdd && pairs >= 2) {
+            List<String> oddInits = initialsForKey(code.charAt(len - 1));
+            List<String> prefixKeys = oddInits.isEmpty()
+                    ? Collections.<String>emptyList() : expandPinyinKeys(posPinyins, 0, pairs);
+            List<Candidate> tailCands = new ArrayList<>();
+            // (a) 词库里有「前缀 + 该声母开头的整词」就直接用（挺好的 / 停航灯 …）
+            for (String pk : prefixKeys) {
+                for (String py : mValidPinyins) {
+                    if (!matchesAnyInitial(py, oddInits)) {
+                        continue;
+                    }
+                    List<WordEntry> wList = mPinyinWords.get(pk + "'" + py);
+                    if (wList == null) {
+                        continue;
+                    }
+                    for (WordEntry w : wList) {
+                        if (seen.add(w.word)) {
+                            tailCands.add(new Candidate(w.word, len, w.freq + 4000, true));
+                        }
+                    }
+                }
+            }
+            Collections.sort(tailCands, (a, b) -> Integer.compare(b.score, a.score));
+            // (b) 词库没有整词（长句前缀、新词组合基本都查不到）：拿当前最优的前缀渲染结果
+            //     直接接上该声母下的高频单字，如 ce'shi'wen'ben|d → 清空测试文本的 / 到的
+            if (tailCands.isEmpty() && oddInits != null && !oddInits.isEmpty()) {
+                tailCands = buildTailCharCandidatesFromPrefix(prefixKeys, results, oddInits, len, seen);
+            }
+            if (!tailCands.isEmpty()) {
+                // 用户记忆词之后、其它候选之前；用户仍在敲下一个音节时，续写猜测最有用
+                results.addAll(Math.min(tailInsertPos, results.size()), tailCands);
+            }
+        }
+
         // 5. 第0音节的单字候选
         if (!posPinyins.get(0).isEmpty()) {
             List<CharEntry> chars = new ArrayList<>();
@@ -490,6 +562,81 @@ final class ImeEngine {
     }
 
     // ------------------------------------------------------------------ 全拼
+
+    /**
+     * 尾部半截声母的兜底补全：词库里没有「前缀 + 该声母开头的整词」时，
+     * 拿「当前最优的前缀渲染结果 + 该声母下最高频的单字」拼候选。
+     *
+     * <p>例：ce'shi|q → 测试 + 前/巧/…；ce'shi'wen'ben|d → 清空测试文本 + 的/到/…
+     * 这样不管前缀多长（词库里通常没有这么长的整词），尾键都有提示。
+     */
+    private List<Candidate> buildTailCharCandidatesFromPrefix(List<String> prefixKeys,
+                                                             List<Candidate> prefixResults,
+                                                             List<String> inits, int codeLen,
+                                                             Set<String> seen) {
+        List<Candidate> out = new ArrayList<>();
+        // 1) 该声母下最高频的几个单字
+        List<CharEntry> tailChars = new ArrayList<>();
+        for (String py : mValidPinyins) {
+            if (!matchesAnyInitial(py, inits)) {
+                continue;
+            }
+            List<CharEntry> list = mPinyinChars.get(py);
+            if (list != null && !list.isEmpty()) {
+                tailChars.add(list.get(0));
+            }
+        }
+        if (tailChars.isEmpty()) {
+            return out;
+        }
+        Collections.sort(tailChars, (a, b) -> Integer.compare(b.freq, a.freq));
+        if (tailChars.size() > 6) {
+            tailChars = tailChars.subList(0, 6);
+        }
+        // 2) 前缀渲染结果：优先多字词，最多 4 个
+        List<String> prefixes = new ArrayList<>();
+        if (prefixResults != null) {
+            for (Candidate c : prefixResults) {
+                if (c.text == null || c.text.isEmpty() || c.text.length() < 2) {
+                    continue;
+                }
+                if (!prefixes.contains(c.text)) {
+                    prefixes.add(c.text);
+                }
+                if (prefixes.size() >= 4) {
+                    break;
+                }
+            }
+        }
+        if (prefixes.isEmpty() && prefixKeys != null) {
+            List<WordEntry> words = new ArrayList<>();
+            for (String pk : prefixKeys) {
+                List<WordEntry> wList = mPinyinWords.get(pk);
+                if (wList != null) {
+                    words.addAll(wList);
+                }
+            }
+            Collections.sort(words, (a, b) -> Integer.compare(b.freq, a.freq));
+            for (int i = 0; i < Math.min(4, words.size()); i++) {
+                prefixes.add(words.get(i).word);
+            }
+        }
+        if (prefixes.isEmpty()) {
+            return out;
+        }
+        // 3) 组合：分数只用来排序，保证顺序 = 前缀优先级 × 字频
+        for (int pi = 0; pi < prefixes.size(); pi++) {
+            for (int ci = 0; ci < tailChars.size(); ci++) {
+                String text = prefixes.get(pi) + tailChars.get(ci).ch;
+                if (seen.add(text)) {
+                    int score = (100 - pi * 10) * 1000 - ci * 10;
+                    out.add(new Candidate(text, codeLen, score, true));
+                }
+            }
+        }
+        Collections.sort(out, (a, b) -> Integer.compare(b.score, a.score));
+        return out;
+    }
 
     /** 全拼切分结果：已切完的音节 + 每个音节结束处的字符位置 + 尾部半截 */
     private static final class FullSplit {
@@ -545,6 +692,21 @@ final class ImeEngine {
                 if (mValidPinyins.contains(cand) && (i + len == n || ok[i + len])) {
                     best = len;
                     break;
+                }
+            }
+            if (best < 0) {
+                // 整串切不完（末尾正在敲的音节，如 "qingkongcec" 里的 "c"）：
+                // 先按「这一段本身是合法音节」贪心切走，剩下一截当待定后续，
+                // 否则会把整串都当成 tail，导致已敲完的音节也没有候选（全拼增量输入必现）
+                for (int len = Math.min(MAX_FULL_SYL, n - i); len >= 1; len--) {
+                    String cand = code.substring(i, i + len);
+                    if (cand.indexOf('\'') >= 0) {
+                        continue;
+                    }
+                    if (mValidPinyins.contains(cand)) {
+                        best = len;
+                        break;
+                    }
                 }
             }
             if (best < 0) {
@@ -613,6 +775,8 @@ final class ImeEngine {
             }
         }
 
+        int tailInsertPos = results.size();
+
         if (syl >= 2) {
             // 1. 整串精确词
             for (String key : expandPinyinKeys(pos, 0, syl)) {
@@ -670,17 +834,48 @@ final class ImeEngine {
             }
         }
 
-        // 5. 尾部半截：已有音节 + 下一音节声母的词组提示（如 ni'h → 你好）
-        if (!sp.tail.isEmpty() && syl == 1) {
-            List<WordEntry> wList = mFirstSyllableWords.get(sp.syllables.get(0));
-            if (wList != null) {
-                for (WordEntry w : wList) {
-                    String[] parts = w.pinyinJoined.split("'");
-                    if (parts.length == 2 && parts[1].startsWith(sp.tail)) {
-                        if (seen.add(w.word)) {
-                            results.add(new Candidate(w.word, code.length(), w.freq + 5000, true));
+        // 5. 尾部半截：已有音节 + 下一音节（半截声母/韵母）的词组提示（如 ni'h → 你好）
+        if (!sp.tail.isEmpty() && syl >= 1) {
+            if (syl == 1) {
+                List<WordEntry> wList = mFirstSyllableWords.get(sp.syllables.get(0));
+                if (wList != null) {
+                    for (WordEntry w : wList) {
+                        String[] parts = w.pinyinJoined.split("'");
+                        if (parts.length == 2 && parts[1].startsWith(sp.tail)) {
+                            if (seen.add(w.word)) {
+                                results.add(new Candidate(w.word, code.length(), w.freq + 5000, true));
+                            }
                         }
                     }
+                }
+            } else if (syl <= 6) {
+                // 多音节前缀 + 半截尾音：如 qingkong|d → 清空打… / 清空到…
+                List<String> prefixKeys = expandPinyinKeys(pos, 0, syl);
+                if (!prefixKeys.isEmpty()) {
+                    List<Candidate> tailCands = new ArrayList<>();
+                    for (String pk : prefixKeys) {
+                        for (String py : mValidPinyins) {
+                            if (!py.startsWith(sp.tail)) {
+                                continue;
+                            }
+                            List<WordEntry> wList = mPinyinWords.get(pk + "'" + py);
+                            if (wList == null) {
+                                continue;
+                            }
+                            for (WordEntry w : wList) {
+                                if (seen.add(w.word)) {
+                                    tailCands.add(new Candidate(w.word, code.length(), w.freq + 4000, true));
+                                }
+                            }
+                        }
+                    }
+                    Collections.sort(tailCands, (a, b) -> Integer.compare(b.score, a.score));
+                    if (tailCands.isEmpty()) {
+                        // 词库没有整词时用「当前最优前缀 + 尾音高频单字」兜底
+                        tailCands = buildTailCharCandidatesFromPrefix(prefixKeys, results,
+                                Collections.singletonList(sp.tail), code.length(), seen);
+                    }
+                    results.addAll(Math.min(tailInsertPos, results.size()), tailCands);
                 }
             }
         }
@@ -817,7 +1012,7 @@ final class ImeEngine {
      * 输出评分最高的前 3 条完整句子候选。
      */
     private List<Candidate> runViterbiSentence(List<List<String>> posPinyins, int pairs) {
-        final int beamSize = 6;
+        final int beamSize = 10;
         List<List<SentenceNode>> dp = new ArrayList<>(pairs + 1);
         for (int i = 0; i <= pairs; i++) {
             dp.add(new ArrayList<>());
@@ -840,8 +1035,11 @@ final class ImeEngine {
                             int limit = Math.min(3, wList.size());
                             for (int k = 0; k < limit; k++) {
                                 WordEntry w = wList.get(k);
-                                // 多字词显著加权，使整句优先使用词语而非零散单字
-                                double stepScore = Math.log(w.freq + 10.0) + span * 6.5;
+                                // 多字词显著加权，使整句优先使用词语而非零散单字；
+                                // 句首就能切出多字词的方案再补一点分（「提示词」= 提示+词，
+                                // 而不是「提+诗词」），更贴合中文的组词直觉
+                                double stepScore = Math.log(w.freq + 10.0) + span * 6.5
+                                        + (i == 0 ? 5.0 : 0.0);
                                 for (SentenceNode prev : curStates) {
                                     dp.get(i + span).add(new SentenceNode(
                                             prev.text + w.word, prev.score + stepScore));
@@ -853,7 +1051,8 @@ final class ImeEngine {
                     for (String py : keys) {
                         List<CharEntry> cList = mPinyinChars.get(py);
                         if (cList != null) {
-                            int limit = Math.min(3, cList.size());
+                            // 单字多取几个：词库没收录的人名/术语（如「祖冲之」）靠单字拼句也要能出来
+                            int limit = Math.min(6, cList.size());
                             for (int k = 0; k < limit; k++) {
                                 CharEntry ce = cList.get(k);
                                 double stepScore = Math.log(ce.freq + 2.0) + 1.0;
@@ -874,7 +1073,9 @@ final class ImeEngine {
         }
 
         List<SentenceNode> finals = dp.get(pairs);
-        pruneBeam(finals, 3);
+        // 多给几条整句候选：候选条有 9 个位置，只留 3 条容易把「提示词」这类
+        // 分数差一点点的组合直接剪掉
+        pruneBeam(finals, 6);
         List<Candidate> out = new ArrayList<>();
         for (SentenceNode node : finals) {
             out.add(new Candidate(node.text, pairs * 2, (int) (node.score * 100) + 15000, true));
@@ -1163,11 +1364,21 @@ final class ImeEngine {
         loadDictFromRaw("sogou_dict");
     }
 
+    /**
+     * 百科专名词库（由中文维基百科条目名裁剪而来，见 tools/build_wiki_dict.py）。
+     * 补上通用词库没有的人名/地名/专有名词，如「祖冲之」「张居正」。
+     */
+    private void loadWikiNamesFile() {
+        loadDictFromRaw("wiki_names");
+    }
+
     private void loadDictFromRaw(String rawName) {
         BufferedReader br = openRawReader(rawName);
         if (br == null) {
             return;
         }
+        long t0 = System.currentTimeMillis();
+        int before = mPinyinWords.size();
         try {
             String line;
             while ((line = br.readLine()) != null) {
@@ -1190,6 +1401,9 @@ final class ImeEngine {
         } catch (Exception ignored) {
         } finally {
             closeQuietly(br);
+            android.util.Log.d("ImeEngine", rawName + " loaded in "
+                    + (System.currentTimeMillis() - t0) + "ms, keys +"
+                    + (mPinyinWords.size() - before));
         }
     }
 

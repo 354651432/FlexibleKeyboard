@@ -8,6 +8,8 @@ APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只�
 | 文件 | 格式（UTF-8，TAB 分列） | 当前规模 |
 | --- | --- | --- |
 | `zh_dict.gz` | `词<TAB>拼'音<TAB>频度`，多字词音节用 `'` 分隔，须与字数相等 | 126,273 行 / 约 1.07 MB |
+| `sogou_dict.gz` | 同上（搜狗社区词库） | 350,000 行 / 约 4.5 MB |
+| `wiki_names.gz` | 同上（维基百科条目名裁剪出的专有名词） | 519,405 行 / 约 3.7 MB |
 | `en_dict.gz` | `word<TAB>频度`，全小写，**已按真实词表过滤** | 36,905 词 / 约 180 KB |
 | `next_suggest.gz` | `上文词<TAB>联想1|联想2|...` | 15 组 |
 | `files/user_dict.tsv.gz`（运行时生成） | 同 `zh_dict.gz`，用户导入的搜狗词库 | 视导入内容 |
@@ -112,9 +114,28 @@ JVM 用例：`tools/dpstest/com/ai/flexibleKeyboard/TxtDictTest.java`（`parseTx
 
 校验：`python tools/verify_sogou.py`（输出行数、坏行数、音节数、字长分布）。
 
+## 4b. 百科专名词库（wiki_names.gz）
+
+原因：`zh_dict` + `sogou_dict` 都没有收录人名/专有名词，「祖冲之」「张居正」这种词根本查不到，
+而整句拼装（Viterbi）每个音节只取 6 个高频单字，「祖」排不进前列，于是怎么打都出不来。
+
+来源：[中文维基百科](https://dumps.wikimedia.org/zhwiki/latest/) 条目名 dump
+`zhwiki-latest-all-titles-in-ns0.gz`（CC BY-SA 4.0）。只取标题里 2~6 个纯汉字的条目：
+
+1. `python tools\build_wiki_dict.py` —— 下载后的 dump 放在 `tools/dictsrc/zhwiki_titles.gz`，
+   过滤掉分类:/模板:/文件: 等内部页面和带括号的消歧义标题，用 `pypinyin` 逐字注音，产出中间文件
+   `tools/dictsrc/wiki_dict_full.gz`（158 万条 / 14 MB，不入包）
+2. `python tools\trim_wiki_dict.py` —— 裁剪成能进手机的规模：2 字条目全留，3~4 字条目要求首字是百家姓
+   （复姓整串匹配），得到 `app/src/main/res/raw/wiki_names.gz`（51.9 万条 / 3.7 MB）
+
+频度统一写 900，低于 `zh_dict` 的常用字词，所以不会把日常用词顶掉；`ImeEngine.loadWikiNamesFile()`
+在后台线程里跟其他词库一起载入（实测 zh_dict 0.30s + sogou 0.99s + wiki 1.18s ≈ 2.9s，一次性）。
+
 ## 5. 相关文件
 
 - `tools/build_ciku.py` 搜狗社区词库下载 + 转换（生成 sogou_dict.gz）
+- `tools/build_wiki_dict.py` 维基百科条目名 → 全量专名词库（中间产物）
+- `tools/trim_wiki_dict.py` 全量专名词库裁剪 → `wiki_names.gz`
 - `tools/verify_sogou.py` 搜狗词库校验
 - `tools/sogou_dl.py` 直连搜狗官网的并发 .scel 爬虫（备用方案，受站点限速影响较慢）
 - `tools/build_dict.py` 词库生成（中文/英文）

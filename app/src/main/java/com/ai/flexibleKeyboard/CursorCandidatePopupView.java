@@ -161,8 +161,11 @@ final class CursorCandidatePopupView extends LinearLayout {
         String raw = ime.mComposing.toString();
         if (raw.isEmpty()) {
             mCodePreview.setText("联想词");
-        } else if (ime.mIsChineseMode && !ime.mFullPinyin) {
-            mCodePreview.setText(raw + " · " + ime.mEngine.formatPinyinPreview(raw));
+        } else if (ime.mIsChineseMode) {
+            // 中文（全拼/双拼）都在编码后面跟一段可读拼音提示，双拼按声韵键解码，全拼按音节切分
+            String preview = ime.mEngine.formatPinyinPreview(raw);
+            mCodePreview.setText(preview.isEmpty() || preview.equalsIgnoreCase(raw)
+                    ? raw : raw + " · " + preview);
         } else {
             mCodePreview.setText(raw);
         }
