@@ -73,7 +73,7 @@ import java.util.zip.GZIPInputStream;
 
 final class StatusCandidateBarView extends LinearLayout {
 
-    private final SogouImeService ime;
+    private final FlexibleKeyboardInputMethodService ime;
 
     private int dp(float v) {
         return ImeTheme.dp(getContext(), v);
@@ -98,7 +98,7 @@ final class StatusCandidateBarView extends LinearLayout {
     private final TextView mPrevBtn;
     private final TextView mNextBtn;
 
-    StatusCandidateBarView(SogouImeService ime, Context context) {
+    StatusCandidateBarView(FlexibleKeyboardInputMethodService ime, Context context) {
         super(context);
         this.ime = ime;
         setOrientation(VERTICAL);

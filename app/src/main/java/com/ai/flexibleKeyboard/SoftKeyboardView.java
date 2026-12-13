@@ -74,7 +74,7 @@ import java.util.zip.GZIPInputStream;
 
 final class SoftKeyboardView extends View {
 
-    private final SogouImeService ime;
+    private final FlexibleKeyboardInputMethodService ime;
 
     private int dp(float v) {
         return ImeTheme.dp(getContext(), v);
@@ -170,7 +170,7 @@ final class SoftKeyboardView extends View {
     private float mLastMoveX = 0f;
     private float mDragAccum = 0f;
 
-    SoftKeyboardView(SogouImeService ime, Context context) {
+    SoftKeyboardView(FlexibleKeyboardInputMethodService ime, Context context) {
         super(context);
         this.ime = ime;
         mLabelPaint.setTextAlign(Paint.Align.CENTER);
@@ -210,6 +210,18 @@ final class SoftKeyboardView extends View {
     /** 符号面板 5 行时页高不够，行高收一点，避免最后一行被屏幕底边裁掉 */
     private int currentRowHeightDp() {
         return ime != null && ime.mKeyboardLayoutMode != 0 ? KEY_ROW_HEIGHT_DP - 8 : KEY_ROW_HEIGHT_DP;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        // 长按退格期间被移除（旋转/切布局/输入视图重挂）时，ACTION_UP 可能收不到，
+        // mActiveKey 仍停在退格上，重复 Runnable 会每 65ms 自循环并一直持有本 View 与 Service。
+        mRepeatHandler.removeCallbacks(mBackspaceRepeater);
+        mActiveKey = null;
+        mHwKey = null;
+        mPressAt = 0L;
+        mFxList.clear();
+        super.onDetachedFromWindow();
     }
 
     @Override
@@ -636,7 +648,7 @@ final class SoftKeyboardView extends View {
             return ime.mComposing.length() > 0 ? "上屏" : "回车";
         }
         if (k.code == CODE_SHIFT) {
-            return ime.mSoftShiftState == SogouImeService.SHIFT_LOCK ? "⇪" : "⇧";
+            return ime.mSoftShiftState == FlexibleKeyboardInputMethodService.SHIFT_LOCK ? "⇪" : "⇧";
         }
         if (k.code >= 'a' && k.code <= 'z') {
             if (ime.mIsChineseMode) {
@@ -654,7 +666,7 @@ final class SoftKeyboardView extends View {
         if (ime == null) {
             return false;
         }
-        if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+        if (ime.mSoftShiftState != FlexibleKeyboardInputMethodService.SHIFT_OFF) {
             return true;
         }
         return !ime.mIsChineseMode && ime.mHwShiftDown;
@@ -751,6 +763,8 @@ final class SoftKeyboardView extends View {
     /** 登记一个按键特效：ripple=true 为按下水波，false 为抬手闪光 */
     private void addKeyFx(KeyDef k, float x, float y, boolean ripple) {
         if (k == null) return;
+        // 设置页「按键特效」关掉时不画任何动效（按键功能不受影响）
+        if (ime != null && !ime.mKeyEffects) return;
         float ox = Math.max(k.rect.left, Math.min(k.rect.right, x));
         float oy = Math.max(k.rect.top, Math.min(k.rect.bottom, y));
         long now = SystemClock.uptimeMillis();
@@ -812,8 +826,8 @@ final class SoftKeyboardView extends View {
                 break;
             case CODE_SPACE:
                 // 若虚拟键盘激活了 Shift 再点空格，也支持 Shift+Space 切换中英
-                if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
-                    ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                if (ime.mSoftShiftState != FlexibleKeyboardInputMethodService.SHIFT_OFF) {
+                    ime.mSoftShiftState = FlexibleKeyboardInputMethodService.SHIFT_OFF;
                     ime.handleModeToggleFromShortcut();
                 } else {
                     ime.handleSpaceKey();
@@ -832,20 +846,20 @@ final class SoftKeyboardView extends View {
                 char ch = (char) k.code;
                 if (ch >= 'a' && ch <= 'z') {
                     if (ime.mIsChineseMode) {
-                        if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF && ime.mComposing.length() == 0) {
+                        if (ime.mSoftShiftState != FlexibleKeyboardInputMethodService.SHIFT_OFF && ime.mComposing.length() == 0) {
                             ime.commitTextDirect(String.valueOf(Character.toUpperCase(ch)));
-                            if (ime.mSoftShiftState == SogouImeService.SHIFT_ONCE) {
-                                ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                            if (ime.mSoftShiftState == FlexibleKeyboardInputMethodService.SHIFT_ONCE) {
+                                ime.mSoftShiftState = FlexibleKeyboardInputMethodService.SHIFT_OFF;
                                 invalidate();
                             }
                         } else {
                             ime.appendComposingChar(ch);
                         }
                     } else {
-                        boolean upper = (ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+                        boolean upper = (ime.mSoftShiftState != FlexibleKeyboardInputMethodService.SHIFT_OFF);
                         ime.appendComposingChar(upper ? Character.toUpperCase(ch) : ch);
-                        if (ime.mSoftShiftState == SogouImeService.SHIFT_ONCE) {
-                            ime.mSoftShiftState = SogouImeService.SHIFT_OFF;
+                        if (ime.mSoftShiftState == FlexibleKeyboardInputMethodService.SHIFT_ONCE) {
+                            ime.mSoftShiftState = FlexibleKeyboardInputMethodService.SHIFT_OFF;
                             invalidate();
                         }
                     }

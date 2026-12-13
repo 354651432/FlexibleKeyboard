@@ -32,7 +32,7 @@ import java.util.List;
  */
 final class CursorCandidatePopupView extends LinearLayout {
 
-    private final SogouImeService ime;
+    private final FlexibleKeyboardInputMethodService ime;
 
     private int dp(float v) {
         return ImeTheme.dp(getContext(), v);
@@ -51,7 +51,7 @@ final class CursorCandidatePopupView extends LinearLayout {
     private TextView mNextBtn;
     private HorizontalScrollView mBarScroll;
 
-    CursorCandidatePopupView(SogouImeService ime, Context context) {
+    CursorCandidatePopupView(FlexibleKeyboardInputMethodService ime, Context context) {
         super(context);
         this.ime = ime;
         setOrientation(VERTICAL);
@@ -299,7 +299,7 @@ final class CursorCandidatePopupView extends LinearLayout {
     // ------------------------------------------------------------------ tab
 
     private void buildTabBody() {
-        int cols = SogouImeService.EXPANDED_COLS;
+        int cols = FlexibleKeyboardInputMethodService.EXPANDED_COLS;
         int count = ime.expandedVisibleCount();
         int sel = Math.max(0, ime.mExpandedSel);
         int selRow = sel / cols;

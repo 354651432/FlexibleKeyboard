@@ -37,6 +37,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -75,18 +76,156 @@ public class MainActivity extends Activity {
     private EditText mTestInput;
     private TextView mDictStatusText;
 
+    // 侧边导航（抽屉）相关
+    private FrameLayout mShell;
+    private LinearLayout mDrawer;
+    private View mScrim;
+    private LinearLayout mPage;
+    private TextView mTitleBar;
+    private LinearLayout mDrawerNavList;
+    private LinearLayout mDrawerStatusBox;
+    private ScrollView mContentScroll;
+    private LinearLayout mPagerRoot;
+    private EditText mSearchBox;
+    private final List<LinearLayout> mNavRows = new ArrayList<>();
+    private final List<TextView> mNavValues = new ArrayList<>();
+    private final List<LinearLayout> mSections = new ArrayList<>();
+    private final List<String> mSectionTitles = new ArrayList<>();
+    private final List<TextView> mNavItems = new ArrayList<>();
+    private int mCurrentSection = 0;
+    private boolean mDrawerOpen = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(0xFFF4F6FA);
+        // ---------------- 平板式双栏：左菜单 + 右内容（参考系统设置） ----------------
+        final int statusBarH = statusBarHeight();
+        mShell = new FrameLayout(this);
+        mShell.setBackgroundColor(0xFFF4F6FA);
+
+        mPage = new LinearLayout(this);
+        mPage.setOrientation(LinearLayout.HORIZONTAL);
+        mPage.setBackgroundColor(0xFFF4F6FA);
+        mShell.addView(mPage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ---- 左栏：标题 + 搜索 + 分类列表 + 常驻状态 ----
+        LinearLayout leftPane = new LinearLayout(this);
+        leftPane.setOrientation(LinearLayout.VERTICAL);
+        leftPane.setBackgroundColor(Color.WHITE);
+
+        TextView leftTitle = new TextView(this);
+        leftTitle.setText("设置");
+        leftTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        leftTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        leftTitle.setTextColor(0xFF0F172A);
+        leftTitle.setPadding(actDp(20), actDp(12) + statusBarH, actDp(20), actDp(10));
+        leftPane.addView(leftTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mSearchBox = new EditText(this);
+        mSearchBox.setHint("搜索");
+        mSearchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        mSearchBox.setSingleLine(true);
+        mSearchBox.setTextColor(0xFF0F172A);
+        mSearchBox.setHintTextColor(0xFF94A3B8);
+        mSearchBox.setPadding(actDp(14), actDp(9), actDp(14), actDp(9));
+        mSearchBox.setBackground(searchBoxBg());
+        mSearchBox.addTextChangedListener(new android.text.TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int st, int b, int c) {
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                filterNav(s.toString().trim());
+            }
+        });
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchLp.leftMargin = actDp(16);
+        searchLp.rightMargin = actDp(16);
+        searchLp.bottomMargin = actDp(8);
+        leftPane.addView(mSearchBox, searchLp);
+
+        ScrollView navScroll = new ScrollView(this);
+        LinearLayout navList = new LinearLayout(this);
+        navList.setOrientation(LinearLayout.VERTICAL);
+        navList.setPadding(0, actDp(6), 0, actDp(10));
+        navScroll.addView(navList, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        leftPane.addView(navScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        mDrawerNavList = navList;
+
+        View leftDivider = new View(this);
+        leftDivider.setBackgroundColor(0xFFE2E8F0);
+        leftPane.addView(leftDivider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, actDp(1)));
+
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setBackgroundColor(0xFFF8FAFC);
+        footer.setPadding(actDp(20), actDp(12), actDp(20), actDp(14));
+
+        TextView footerTitle = new TextView(this);
+        footerTitle.setText("常驻状态");
+        footerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        footerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        footerTitle.setTextColor(COLOR_TEXT_MUTED);
+        footer.addView(footerTitle);
+
+        mDrawerStatusBox = new LinearLayout(this);
+        mDrawerStatusBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        boxLp.topMargin = actDp(6);
+        footer.addView(mDrawerStatusBox, boxLp);
+        leftPane.addView(footer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mPage.addView(leftPane, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 0.34f));
+
+        View colDivider = new View(this);
+        colDivider.setBackgroundColor(0xFFE2E8F0);
+        mPage.addView(colDivider, new LinearLayout.LayoutParams(
+                actDp(1), ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // ---- 右栏：当前分类标题 + 内容 ----
+        LinearLayout rightPane = new LinearLayout(this);
+        rightPane.setOrientation(LinearLayout.VERTICAL);
+        rightPane.setBackgroundColor(0xFFF4F6FA);
+
+        mTitleBar = new TextView(this);
+        mTitleBar.setText("设置");
+        mTitleBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        mTitleBar.setTypeface(Typeface.DEFAULT_BOLD);
+        mTitleBar.setTextColor(0xFF0F172A);
+        mTitleBar.setPadding(actDp(18), actDp(12) + statusBarH, actDp(18), actDp(10));
+        rightPane.addView(mTitleBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mContentScroll = new ScrollView(this);
+        mContentScroll.setBackgroundColor(0xFFF4F6FA);
+        mContentScroll.setFillViewport(true);
+        rightPane.addView(mContentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(actDp(16), actDp(18), actDp(16), actDp(28));
-        scroll.addView(root, new ViewGroup.LayoutParams(
+        root.setPadding(actDp(16), actDp(14), actDp(16), actDp(28));
+        mPagerRoot = root;
+        mContentScroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        mPage.addView(rightPane, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 0.66f));
 
         // 标题与状态卡片
         LinearLayout headerCard = createCard();
@@ -149,15 +288,15 @@ public class MainActivity extends Activity {
         infoLp.topMargin = actDp(8);
         headerCard.addView(appInfoBtn, infoLp);
 
-        root.addView(headerCard, cardLayoutParams());
+        newSection(root, "服务状态", true).addView(headerCard, cardLayoutParams());
 
-        // 词库卡片：内置词库说明 + 搜狗细胞词库导入
+        // 词库卡片：内置词库说明 + 厂商细胞词库导入
         LinearLayout dictCard = createCard();
         dictCard.addView(createSectionTitle("词库（文件驱动，非内嵌代码）"));
 
         TextView dictInfo = new TextView(this);
         dictInfo.setText("内置：res/raw/zh_dict.gz（单字+词）、en_dict.gz、next_suggest.gz\n"
-                + "可导入：搜狗 .scel 细胞词库，或 Sougou_dict_spider 爬虫输出的合并 txt（每行 'ni'hao 你好）\n"
+                + "可导入：.scel 细胞词库，或纯文本词库 txt（每行 'ni'hao 你好）\n"
                 + "词条来源见工程根目录 DICTIONARY.md，任何词库都可由脚本重新生成");
         dictInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         dictInfo.setTextColor(COLOR_TEXT_MUTED);
@@ -191,7 +330,7 @@ public class MainActivity extends Activity {
         dictBtnRow.addView(clearDictBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         dictCard.addView(dictBtnRow);
 
-        root.addView(dictCard, cardLayoutParams());
+        newSection(root, "词库", false).addView(dictCard, cardLayoutParams());
         refreshDictStatus(null);
 
         // 输入测试卡片
@@ -241,7 +380,7 @@ public class MainActivity extends Activity {
         testBtnRow.addView(clearTestBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         testCard.addView(testBtnRow);
 
-        root.addView(testCard, cardLayoutParams());
+        newSection(root, "输入测试", false).addView(testCard, cardLayoutParams());
 
         // 微软双拼方案键位图卡片
         LinearLayout keymapCard = createCard();
@@ -282,16 +421,234 @@ public class MainActivity extends Activity {
         shortcuts.setPadding(0, actDp(8), 0, 0);
         keymapCard.addView(shortcuts);
 
-        root.addView(keymapCard, cardLayoutParams());
+        newSection(root, "键位与快捷键", false).addView(keymapCard, cardLayoutParams());
 
-        setContentView(scroll);
+        // 输入法状态（默认值存 SQLite，App 里直接配）
+        addSettingsCard(newSection(root, "输入状态", false));
+        // 用户自定义词 / 屏蔽词 的可视化编辑
+        addWordsCard(newSection(root, "用户词库", false), false);
+        addWordsCard(newSection(root, "屏蔽词", false), true);
+
+        applySectionOrder(root, new String[]{
+                "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试", "键位与快捷键"});
+        buildNavItems();
+        showSection(0);
+
+        setContentView(mShell);
         refreshImeStatus();
+        refreshDrawerStatus();
+        updateNavSummaries();
+        refreshWords(false);
+        refreshWords(true);
+    }
+
+    // ------------------------------------------------------- 侧边导航
+
+    /** 按给定标题顺序重排分组（导航与内容顺序一致） */
+    private void applySectionOrder(LinearLayout parent, String[] order) {
+        List<LinearLayout> secs = new ArrayList<>();
+        List<String> titles = new ArrayList<>();
+        for (String title : order) {
+            int idx = mSectionTitles.indexOf(title);
+            if (idx >= 0) {
+                secs.add(mSections.get(idx));
+                titles.add(title);
+            }
+        }
+        // 未列出的（新增分类）追加到末尾，避免丢失
+        for (int i = 0; i < mSections.size(); i++) {
+            if (!titles.contains(mSectionTitles.get(i))) {
+                secs.add(mSections.get(i));
+                titles.add(mSectionTitles.get(i));
+            }
+        }
+        parent.removeAllViews();
+        for (LinearLayout s : secs) {
+            parent.addView(s, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        mSections.clear();
+        mSections.addAll(secs);
+        mSectionTitles.clear();
+        mSectionTitles.addAll(titles);
+    }
+
+    private int statusBarHeight() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return resId > 0 ? getResources().getDimensionPixelSize(resId) : actDp(24);
+    }
+
+    /** 新建一个分类分组；同时登记到导航栏 */
+    private LinearLayout newSection(LinearLayout parent, String title, boolean visible) {
+        LinearLayout sec = new LinearLayout(this);
+        sec.setOrientation(LinearLayout.VERTICAL);
+        sec.setVisibility(visible ? View.VISIBLE : View.GONE);
+        parent.addView(sec, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mSections.add(sec);
+        mSectionTitles.add(title);
+        return sec;
+    }
+
+    private void buildNavItems() {
+        mDrawerNavList.removeAllViews();
+        mNavItems.clear();
+        mNavRows.clear();
+        mNavValues.clear();
+        for (int i = 0; i < mSectionTitles.size(); i++) {
+            final int index = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(actDp(20), actDp(13), actDp(14), actDp(13));
+
+            TextView name = new TextView(this);
+            name.setText(mSectionTitles.get(i));
+            name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            name.setTextColor(0xFF334155);
+            row.addView(name, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView value = new TextView(this);
+            value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            value.setTextColor(0xFF94A3B8);
+            value.setSingleLine(true);
+            row.addView(value);
+
+            TextView arrow = new TextView(this);
+            arrow.setText("›");
+            arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+            arrow.setTextColor(0xFF94A3B8);
+            arrow.setPadding(actDp(8), 0, 0, 0);
+            row.addView(arrow);
+
+            row.setOnClickListener(v -> showSection(index));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.leftMargin = actDp(8);
+            rlp.rightMargin = actDp(8);
+            rlp.bottomMargin = actDp(1);
+            mDrawerNavList.addView(row, rlp);
+
+            mNavItems.add(name);
+            mNavRows.add(row);
+            mNavValues.add(value);
+        }
+        updateNavSummaries();
+    }
+
+    /** 左栏每行右侧的当前值摘要（参考系统设置右侧的取值提示） */
+    private void updateNavSummaries() {
+        if (mNavValues.isEmpty()) {
+            return;
+        }
+        boolean enabled = false;
+        String myPkg = getPackageName();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
+                if (myPkg.equals(info.getPackageName())) {
+                    enabled = true;
+                    break;
+                }
+            }
+        }
+        String defId = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        boolean isDefault = defId != null && defId.startsWith(myPkg + "/");
+        SettingsDb db = stateDb();
+        int userCount = 0;
+        int blockedCount = 0;
+        boolean fullPinyin = false;
+        try {
+            userCount = db.countUserWords();
+            blockedCount = db.countBlockedWords();
+            fullPinyin = db.getBool(SettingsDb.K_FULL_PINYIN);
+        } catch (Exception ignored) {
+        }
+
+        for (int i = 0; i < mNavValues.size() && i < mSectionTitles.size(); i++) {
+            String title = mSectionTitles.get(i);
+            String summary = "";
+            if ("服务状态".equals(title)) {
+                summary = enabled ? (isDefault ? "已启用" : "未设为默认") : "未启用";
+            } else if ("输入状态".equals(title)) {
+                summary = fullPinyin ? "全拼" : "双拼";
+            } else if ("词库".equals(title)) {
+                summary = "内置";
+            } else if ("用户词库".equals(title)) {
+                summary = userCount + " 条";
+            } else if ("屏蔽词".equals(title)) {
+                summary = blockedCount + " 条";
+            }
+            mNavValues.get(i).setText(summary);
+        }
+    }
+
+    /** 左栏搜索：按分类名过滤 */
+    private void filterNav(String q) {
+        String key = q == null ? "" : q.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < mNavRows.size() && i < mSectionTitles.size(); i++) {
+            String title = mSectionTitles.get(i).toLowerCase(Locale.ROOT);
+            mNavRows.get(i).setVisibility(key.isEmpty() || title.contains(key) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private GradientDrawable searchBoxBg() {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(0xFFF1F5F9);
+        gd.setCornerRadius(actDp(20));
+        return gd;
+    }
+
+    private void showSection(int index) {
+        if (index < 0 || index >= mSections.size()) {
+            return;
+        }
+        mCurrentSection = index;
+        for (int i = 0; i < mSections.size(); i++) {
+            mSections.get(i).setVisibility(i == index ? View.VISIBLE : View.GONE);
+        }
+        for (int i = 0; i < mNavItems.size() && i < mNavRows.size(); i++) {
+            TextView name = mNavItems.get(i);
+            boolean sel = (i == index);
+            name.setTextColor(sel ? COLOR_ACCENT_BLUE : 0xFF334155);
+            name.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(sel ? 0xFFE8F0FE : Color.TRANSPARENT);
+            bg.setCornerRadius(actDp(10));
+            mNavRows.get(i).setBackground(bg);
+        }
+        if (index < mSectionTitles.size()) {
+            mTitleBar.setText(mSectionTitles.get(index));
+        }
+        mContentScroll.scrollTo(0, 0);
+        updateNavSummaries();
+    }
+
+    private GradientDrawable rippleSelectableBg() {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(0x00000000);
+        gd.setCornerRadius(actDp(22));
+        return gd;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (mCurrentSection != 0) {
+            showSection(0);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         refreshImeStatus();
+        refreshDrawerStatus();
+        // 从输入法里学词/删词回来，列表要跟着变
+        refreshWords(false);
+        refreshWords(true);
     }
 
     private void refreshImeStatus() {
@@ -318,6 +675,70 @@ public class MainActivity extends Activity {
         mStatusText.setTextColor((enabled && isDefault) ? 0xFF166534 : 0xFF1E3A8A);
         ((GradientDrawable) mStatusText.getBackground())
                 .setColor((enabled && isDefault) ? 0xFFDCFCE7 : 0xFFE8F0FE);
+    }
+
+    /** 抽屉底部的常驻状态：启用/默认 + 关键开关的当前值 */
+    private void refreshDrawerStatus() {
+        if (mDrawerStatusBox == null) {
+            return;
+        }
+        mDrawerStatusBox.removeAllViews();
+
+        boolean enabled = false;
+        boolean isDefault = false;
+        String myPkg = getPackageName();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
+                if (myPkg.equals(info.getPackageName())) {
+                    enabled = true;
+                    break;
+                }
+            }
+        }
+        String defId = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        if (defId != null) {
+            ComponentName cn = ComponentName.unflattenFromString(defId);
+            isDefault = (cn != null && myPkg.equals(cn.getPackageName())) || defId.startsWith(myPkg + "/");
+        }
+
+        addStatusRow("输入法", enabled ? "已启用" : "未启用", enabled);
+        addStatusRow("默认输入法", isDefault ? "已设为默认" : "未设为默认", isDefault);
+
+        SettingsDb db = stateDb();
+        addStatusRow("中文方案", db.getBool(SettingsDb.K_FULL_PINYIN) ? "全拼" : "双拼", true);
+        addStatusRow("英文补全", db.getBool(SettingsDb.K_EN_COMPLETION) ? "开" : "关", true);
+        addStatusRow("启动模式", db.getBool(SettingsDb.K_DEFAULT_CHINESE) ? "中文" : "英文", true);
+    }
+
+    private void addStatusRow(String label, String value, boolean ok) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, actDp(3), 0, actDp(3));
+
+        TextView dot = new TextView(this);
+        dot.setText("●");
+        dot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        dot.setTextColor(ok ? 0xFF16A34A : 0xFFDC2626);
+        dot.setPadding(0, 0, actDp(6), 0);
+        row.addView(dot);
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        name.setTextColor(0xFF64748B);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView val = new TextView(this);
+        val.setText(value);
+        val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        val.setTypeface(Typeface.DEFAULT_BOLD);
+        val.setTextColor(ok ? 0xFF334155 : 0xFFDC2626);
+        row.addView(val);
+
+        mDrawerStatusBox.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
     private LinearLayout createCard() {
@@ -411,6 +832,230 @@ public class MainActivity extends Activity {
                 TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
     }
 
+    // ------------------------------------------------------- 输入法状态（SQLite）
+
+    private SettingsDb mStateDb;
+    private LinearLayout mUserWordsBox;
+    private LinearLayout mBlockedWordsBox;
+    private TextView mUserWordsStatus;
+    private TextView mBlockedWordsStatus;
+
+    private SettingsDb stateDb() {
+        if (mStateDb == null) {
+            mStateDb = SettingsDb.get(this);
+        }
+        return mStateDb;
+    }
+
+    /** 全部状态默认值都存在 settings.db，这里逐项做成开关 */
+    private void addSettingsCard(LinearLayout root) {
+        LinearLayout card = createCard();
+        card.addView(createSectionTitle("输入法状态（默认值存 SQLite，改完立即生效）"));
+
+        TextView hint = new TextView(this);
+        hint.setText("下面每一项都是启动默认值：输入法里用快捷键/状态栏改过的状态也会写回这张表。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setTextColor(COLOR_TEXT_MUTED);
+        hint.setPadding(0, actDp(4), 0, actDp(6));
+        card.addView(hint);
+
+        addToggleRow(card, SettingsDb.K_FULL_PINYIN, "中文方案", "双拼", "全拼");
+        addToggleRow(card, SettingsDb.K_EN_COMPLETION, "英文补全", "关", "开");
+        addToggleRow(card, SettingsDb.K_FOLLOW_CURSOR, "候选窗跟随光标", "关", "开");
+        addToggleRow(card, SettingsDb.K_CHINESE_PUNCTUATION, "中文标点", "半角", "全角");
+        addToggleRow(card, SettingsDb.K_DEFAULT_CHINESE, "启动输入模式", "英文", "中文");
+        addToggleRow(card, SettingsDb.K_KEY_EFFECTS, "按键特效", "关", "开");
+
+        root.addView(card, cardLayoutParams());
+    }
+
+    /** 一行开关：左边名称，右边按钮显示当值，点一下翻转并存库 */
+    private void addToggleRow(LinearLayout card, final String key, String label,
+                              final String offText, final String onText) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, actDp(5), 0, actDp(5));
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        name.setTextColor(COLOR_TEXT_DARK);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btn = createActionButton("", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        btn.setMinWidth(actDp(78));
+        btn.setOnClickListener(v -> {
+            boolean next = !stateDb().getBool(key);
+            stateDb().setBool(key, next);
+            btn.setText(next ? onText : offText);
+            btn.setBackground(roundedBg(next ? 0xFFDCFCE7 : 0xFFE2E8F0));
+        });
+        boolean cur = stateDb().getBool(key);
+        btn.setText(cur ? onText : offText);
+        btn.setBackground(roundedBg(cur ? 0xFFDCFCE7 : 0xFFE2E8F0));
+        row.addView(btn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(row);
+    }
+
+    private GradientDrawable roundedBg(int color) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(color);
+        gd.setCornerRadius(actDp(8));
+        return gd;
+    }
+
+    // ------------------------------------------------- 用户自定义词 / 屏蔽词编辑
+
+    private static final int WORD_LIST_LIMIT = 60;
+
+    private void addWordsCard(LinearLayout root, boolean blocked) {
+        LinearLayout card = createCard();
+        card.addView(createSectionTitle(blocked ? "屏蔽词（删掉的候选词）" : "用户自定义词（自己学出来的词）"));
+
+        TextView hint = new TextView(this);
+        hint.setText(blocked
+                ? "这些词在候选里被 Shift+Backspace 删掉后不再出现，也不会被重新学回来。解除后立即恢复。"
+                : "连续选多个单字上屏 / 选整词时自动入库。删掉某条后该词不再作为用户词置顶。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setTextColor(COLOR_TEXT_MUTED);
+        hint.setPadding(0, actDp(4), 0, actDp(6));
+        card.addView(hint);
+
+        TextView status = new TextView(this);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setTextColor(COLOR_TEXT_DARK);
+        status.setPadding(0, 0, 0, actDp(6));
+        card.addView(status);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        card.addView(box);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, actDp(8), 0, 0);
+
+        Button addBtn = createActionButton("添加", 0xFF334155, Color.WHITE);
+        addBtn.setOnClickListener(v -> showAddWordDialog(blocked));
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        aLp.rightMargin = actDp(8);
+        btnRow.addView(addBtn, aLp);
+
+        Button refreshBtn = createActionButton("刷新", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        refreshBtn.setOnClickListener(v -> refreshWords(blocked));
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.rightMargin = actDp(8);
+        btnRow.addView(refreshBtn, rLp);
+
+        Button clearBtn = createActionButton("清空", 0xFFFEE2E2, 0xFF991B1B);
+        clearBtn.setOnClickListener(v -> {
+            if (blocked) {
+                stateDb().clearBlockedWords();
+            } else {
+                stateDb().clearUserWords();
+            }
+            refreshWords(blocked);
+        });
+        btnRow.addView(clearBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(btnRow);
+
+        if (blocked) {
+            mBlockedWordsBox = box;
+            mBlockedWordsStatus = status;
+        } else {
+            mUserWordsBox = box;
+            mUserWordsStatus = status;
+        }
+        root.addView(card, cardLayoutParams());
+    }
+
+    private void refreshWords(boolean blocked) {
+        LinearLayout box = blocked ? mBlockedWordsBox : mUserWordsBox;
+        TextView status = blocked ? mBlockedWordsStatus : mUserWordsStatus;
+        if (box == null || status == null) {
+            return;
+        }
+        box.removeAllViews();
+        List<SettingsDb.Item> items = blocked
+                ? stateDb().listBlockedWords(WORD_LIST_LIMIT)
+                : stateDb().listUserWords(WORD_LIST_LIMIT);
+        int total = blocked ? stateDb().countBlockedWords() : stateDb().countUserWords();
+        status.setText("共 " + total + " 条" + (total > items.size()
+                ? "（下面只列前 " + items.size() + " 条）" : ""));
+
+        if (items.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("（空）");
+            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            empty.setTextColor(COLOR_TEXT_MUTED);
+            box.addView(empty);
+            return;
+        }
+        for (final SettingsDb.Item it : items) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, actDp(3), 0, actDp(3));
+
+            TextView tv = new TextView(this);
+            tv.setText(it.code + "  →  " + it.word);
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            tv.setTextColor(COLOR_TEXT_DARK);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button del = createActionButton(blocked ? "解除" : "删除", 0xFFE2E8F0, COLOR_TEXT_DARK);
+            del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            del.setOnClickListener(v -> {
+                if (blocked) {
+                    stateDb().deleteBlockedWordNow(it.code, it.word);
+                } else {
+                    stateDb().deleteUserWordNow(it.code, it.word);
+                }
+                refreshWords(blocked);
+            });
+            row.addView(del, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            box.addView(row);
+        }
+    }
+
+    private void showAddWordDialog(final boolean blocked) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(actDp(16), actDp(8), actDp(16), 0);
+
+        final EditText codeInput = new EditText(this);
+        codeInput.setHint(blocked ? "编码（如 ni）" : "编码（双拼/全拼，如 jntm）");
+        codeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(codeInput);
+
+        final EditText wordInput = new EditText(this);
+        wordInput.setHint(blocked ? "要屏蔽的词（如 拟）" : "词（至少 2 个字）");
+        wordInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(wordInput);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(blocked ? "添加屏蔽词" : "添加用户词")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String code = codeInput.getText().toString().trim();
+                    String word = wordInput.getText().toString().trim();
+                    if (code.isEmpty() || word.isEmpty()) {
+                        return;
+                    }
+                    if (blocked) {
+                        stateDb().putBlockedWordNow(code, word);
+                    } else {
+                        stateDb().putUserWordNow(code, word, 10);
+                    }
+                    refreshWords(blocked);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     // ------------------------------------------------------------ 词库导入
 
     private static final int REQ_SCEL = 1001;
@@ -455,8 +1100,8 @@ public class MainActivity extends Activity {
         }
         int n = ScelImporter.countUserDict(this);
         String base = n > 0
-                ? "已导入搜狗词库 " + n + " 条（存放于应用私有目录，不上传、不随包分发）"
-                : "尚未导入外部词库：可导入任意 .scel 细胞词库，或 Sougou_dict_spider 爬虫合并出的 txt";
+                ? "已导入词库 " + n + " 条（存放于应用私有目录，不上传、不随包分发）"
+                : "尚未导入外部词库：可导入任意 .scel 细胞词库，或纯文本词库 txt";
         mDictStatusText.setText(extra == null ? base : base + "\n" + extra);
     }
 }

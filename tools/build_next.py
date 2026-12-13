@@ -6,7 +6,7 @@ import os
 import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, "app", "src", "main", "java", "com", "ai", "flexibleKeyboard", "SogouImeService.java")
+SRC = os.path.join(ROOT, "app", "src", "main", "java", "com", "ai", "flexibleKeyboard", "FlexibleKeyboardInputMethodService.java")
 OUT = os.path.join(ROOT, "app", "src", "main", "res", "raw", "next_suggest.gz")
 
 lines = io.open(SRC, encoding="utf-8").read().splitlines()

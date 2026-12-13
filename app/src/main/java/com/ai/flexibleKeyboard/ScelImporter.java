@@ -22,10 +22,10 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
- * 搜狗细胞词库（.scel）导入器。
+ * 细胞词库（.scel）导入器。
  *
- * <p>搜狗官方细胞词库为专有格式且未开放再分发授权，因此**不随 APK 分发**；
- * 用户可从搜狗输入法官网自行下载 .scel，再通过本类导入到应用私有目录，
+ * <p>厂商官方细胞词库为专有格式且未开放再分发授权，因此**不随 APK 分发**；
+ * 用户可从该厂商官网自行下载 .scel，再通过本类导入到应用私有目录，
  * 与大词库合并后由 ImeEngine 加载（文件：files/user_dict.tsv.gz）。
  *
  * <p>格式（小端，字符均为 UTF-16LE）：
@@ -57,7 +57,7 @@ final class ScelImporter {
         byte[] data = readAll(context, uri);
         List<String[]> entries = parse(data);
         if (entries.isEmpty()) {
-            throw new IOException("未能从该文件解析出词条，可能不是搜狗 .scel 词库");
+            throw new IOException("未能从该文件解析出词条，可能不是 .scel 词库");
         }
         return merge(context, entries);
     }

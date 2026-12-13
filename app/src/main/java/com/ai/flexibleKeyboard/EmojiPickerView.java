@@ -21,7 +21,7 @@ import android.widget.TextView;
  */
 final class EmojiPickerView extends LinearLayout {
 
-    private final SogouImeService ime;
+    private final FlexibleKeyboardInputMethodService ime;
 
     private int dp(float v) {
         return ImeTheme.dp(getContext(), v);
@@ -79,7 +79,7 @@ final class EmojiPickerView extends LinearLayout {
     private static final int COLS = 8;
     private final int mCell;
 
-    EmojiPickerView(SogouImeService ime, Context ctx) {
+    EmojiPickerView(FlexibleKeyboardInputMethodService ime, Context ctx) {
         super(ctx);
         this.ime = ime;
         mCell = dp(CELL_DP);

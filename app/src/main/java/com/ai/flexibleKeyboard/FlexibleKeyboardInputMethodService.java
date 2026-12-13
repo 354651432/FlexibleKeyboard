@@ -82,20 +82,17 @@ import java.util.zip.GZIPInputStream;
  * 快捷键：Shift+Space 中英切换，Tab 补全默认词，1~9 选词，- / = 翻页，Enter 原串上屏，
  *        Ctrl+. 中英标点，Esc 清空编码
  */
-public class SogouImeService extends InputMethodService {
+public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     // =========================================================================
     // 1. 可调配置常量（配色/尺寸统一见 ImeTheme）
     // =========================================================================
 
-    private static final String PREFS_NAME = "sogou_ime_prefs";
-    private static final String PREF_USER_WORDS = "user_words_v1";
+    private static final String PREFS_NAME = "flexible_ime_prefs";
+    /** 老版本存在 SharedPreferences 里的键名（仅供 SettingsDb 一次性迁移） */
     /** 中文方案：false = 微软双拼，true = 全拼 */
-    private static final String PREF_FULL_PINYIN = "full_pinyin_v1";
     /** 英文模式：是否开启补全（空格/Tab 补全提示词） */
-    private static final String PREF_EN_COMPLETION = "en_completion_v1";
     /** 候选窗里 Shift+Backspace 删掉的词（编码\u0001词，分号分隔） */
-    private static final String PREF_BLOCKED_WORDS = "blocked_words_v1";
     /** Shift+Backspace 二次确认的有效期（毫秒） */
     private static final long PENDING_DELETE_WINDOW_MS = 10000L;
 
@@ -202,6 +199,10 @@ public class SogouImeService extends InputMethodService {
     /** 词库与引擎 */
     final ImeEngine mEngine = new ImeEngine();
     SharedPreferences mPrefs;
+    /** 状态默认值 / 用户词 / 屏蔽词的唯一持久化（SQLite） */
+    SettingsDb mSettings;
+    /** 虚拟键盘按键特效开关（设置页可关） */
+    boolean mKeyEffects = true;
 
     // =========================================================================
     // 3. 生命周期与蓝牙/物理键盘检测
@@ -211,24 +212,84 @@ public class SogouImeService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         mPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        mFullPinyin = mPrefs.getBoolean(PREF_FULL_PINYIN, false);
-        mEngine.setFullPinyin(mFullPinyin);
-        mEnCompletion = mPrefs.getBoolean(PREF_EN_COMPLETION, true);
+        mSettings = SettingsDb.get(this);
         mEngine.attach(this);
-        // 词库较大（内置基础词库 + 搜狗社区词库 + 用户词库），放到后台线程加载，
+        // 学习/屏蔽变更单条写库（后台线程），不再每次上屏都整份序列化回写 SharedPreferences
+        mEngine.setLearningListener(new ImeEngine.LearningListener() {
+            @Override
+            public void onUserWord(String code, String word, int score) {
+                mSettings.putUserWord(code, word, score);
+            }
+
+            @Override
+            public void onUserWordRemoved(String code, String word) {
+                mSettings.deleteUserWord(code, word);
+            }
+
+            @Override
+            public void onBlockedWord(String code, String word) {
+                mSettings.putBlockedWord(code, word);
+                // 屏蔽后用户词库里的同一条记录也一并清掉
+                mSettings.deleteUserWord(code, word);
+            }
+
+            @Override
+            public void onBlockedWordRemoved(String code, String word) {
+                mSettings.deleteBlockedWord(code, word);
+            }
+        });
+        // 状态默认值全部来自 settings.db（老版本存在 prefs 里，首次启动同步迁移）
+        mSettings.migrateFromPrefs(mPrefs);
+        loadSettingsFromDb(false);
+        // 词库较大（内置基础词库 + 社区词库 + 用户词库），放到后台线程加载，
         // 避免输入法首次唤出时界面卡住；真正敲键时 queryChineseShuangpin 内的
         // ensureLoaded() 会等这次加载完成（synchronized）。
         new Thread(() -> {
+            // 先恢复「用户删掉的词」，再装载用户词库，删过的词不会被重新装回来
+            mEngine.loadBlockedWords(mSettings.loadBlockedWords());
             // 与 ensureLoaded 同锁，保证查询线程不会读到半成品词库
             synchronized (mEngine) {
                 mEngine.ensureLoaded();
-                // 先恢复「用户删掉的词」，再装载用户词库，删过的词不会被重新装回来
-                mEngine.loadBlockedWords(mPrefs.getString(PREF_BLOCKED_WORDS, ""));
-                mEngine.loadUserWords(mPrefs.getString(PREF_USER_WORDS, ""));
+                mEngine.loadUserWords(mSettings.loadUserWords());
             }
+            // 调频记录预热放在后台线程，避免第一次按键时在输入线程上读磁盘
+            PickHistoryDb.get(this).warmUp();
         }, "ime-dict-loader").start();
         refreshHardwareKeyboardStatus();
         registerInputDeviceMonitor();
+    }
+
+    /** 从 settings.db 读取全部状态（默认值也在库里，缺键时由 SettingsDb 兜底） */
+    private void loadSettingsFromDb(boolean reloadWords) {
+        boolean oldFull = mFullPinyin;
+        boolean oldPunct = mChinesePunctuation;
+        boolean oldMode = mIsChineseMode;
+        mFullPinyin = mSettings.getBool(SettingsDb.K_FULL_PINYIN);
+        mEnCompletion = mSettings.getBool(SettingsDb.K_EN_COMPLETION);
+        mFollowCursorEnabled = mSettings.getBool(SettingsDb.K_FOLLOW_CURSOR);
+        mChinesePunctuation = mSettings.getBool(SettingsDb.K_CHINESE_PUNCTUATION);
+        mIsChineseMode = mSettings.getBool(SettingsDb.K_DEFAULT_CHINESE);
+        mKeyEffects = mSettings.getBool(SettingsDb.K_KEY_EFFECTS);
+        mEngine.setFullPinyin(mFullPinyin);
+        // 设置页改过方案/标点后键帽要重建（符号键 ¥/$、《》/<>、ing 键位都跟着变）
+        if (mSoftKeyboardView != null
+                && (oldFull != mFullPinyin || oldPunct != mChinesePunctuation || oldMode != mIsChineseMode)) {
+            mSoftKeyboardView.rebuildKeys();
+        }
+        if (reloadWords) {
+            reloadLexiconFromDb();
+        }
+    }
+
+    /** 设置页可能增删了用户词/屏蔽词：重新装一遍内存词表（几百条，开销可忽略） */
+    private void reloadLexiconFromDb() {
+        if (mSettings == null) {
+            return;
+        }
+        mEngine.clearBlockedWordMemory();
+        mEngine.clearUserLearned();
+        mEngine.loadBlockedWords(mSettings.loadBlockedWords());
+        mEngine.loadUserWords(mSettings.loadUserWords());
     }
 
     // =========================================================================
@@ -451,6 +512,8 @@ public class SogouImeService extends InputMethodService {
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        // 设置页刚改过的状态立刻生效（读的是 settings.db 里的几行小表，开销可忽略）
+        loadSettingsFromDb(true);
         mCurrentEditorInfo = info;
         mShowCandidateExpanded = false;
         updateCandidateBarVisibility();
@@ -478,6 +541,14 @@ public class SogouImeService extends InputMethodService {
     public void onFinishInput() {
         super.onFinishInput();
         flushSingleStreak();
+        // 按键抬起记录必须清掉：一旦某次 key-up 没送达（ROM 吞键 / 切输入法），
+        // 残留的 keyCode 会把下一次正常按键的抬起事件当成"已处理"，表现为偶发按键失灵
+        mSwallowedKeyUps.clear();
+        mHwShiftDown = false;
+        mHwCtrlDown = false;
+        mHwAltDown = false;
+        mHwAltCodeBuf.setLength(0);
+        mAltHandler.removeCallbacks(mAltCommitTask);
         mHasValidCursorAnchor = false;
         mCurrentEditorInfo = null;
         dismissCursorPopup();
@@ -498,6 +569,13 @@ public class SogouImeService extends InputMethodService {
     @Override
     public void onDestroy() {
         unregisterInputDeviceMonitor();
+        // 掐掉所有挂起的 UI/键盘回调，避免 Service 销毁后仍被 Handler 持有
+        mAltHandler.removeCallbacks(mAltCommitTask);
+        mSwallowedKeyUps.clear();
+        if (mHintToast != null) {
+            mHintToast.cancel();
+            mHintToast = null;
+        }
         dismissCursorPopup();
         dismissEmojiPicker();
         super.onDestroy();
@@ -857,10 +935,10 @@ public class SogouImeService extends InputMethodService {
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-                // Ctrl+Backspace：中文按「词」删（候选词二次确认）；
-                // 英文不碰候选词库，只把当前这一整个英文词从编辑器里删掉，与拼音删编码一致
+                // Ctrl+Backspace 不删词库里的词：中文与普通退格一致（先删编码再删字符）；
+                // 英文只把当前这一整个英文词从编辑器里删掉，同样不动候选词库
                 if (mIsChineseMode) {
-                    handleWordDelete();
+                    deletePlainBackspace();
                 } else {
                     deleteEnglishWordByCtrl();
                 }
@@ -876,13 +954,13 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
         if (altOrMeta || mHwAltDown) {
-            // Alt+Backspace：与 Ctrl+Backspace 一致——按「词」删，删完不留候选窗
+            // Alt+Backspace 同样不删词库里的词，只做普通退格（与拼音一致）
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
                 if (mHwAltCodeBuf.length() > 0) {
                     mHwAltCodeBuf.setLength(0);
                     mAltHandler.removeCallbacks(mAltCommitTask);
                 }
-                handleWordDelete();
+                deletePlainBackspace();
                 swallow(keyCode);
                 return true;
             }
@@ -1016,7 +1094,7 @@ public class SogouImeService extends InputMethodService {
                 if (idx < mCurrentPageCandidates.size()) {
                     selectCandidate(mCurrentPageCandidates.get(idx));
                 } else if (!mCurrentPageCandidates.isEmpty()) {
-                    // 超出本页条数时，上屏当前第1候选并追加该数字（与搜狗一致）
+                    // 超出本页条数时，上屏当前第1候选并追加该数字（与主流输入法一致）
                     selectCandidate(mCurrentPageCandidates.get(0));
                     commitCharWithSmartState((char) ('0' + digit));
                 }
@@ -1233,6 +1311,10 @@ public class SogouImeService extends InputMethodService {
             commitRawComposingDirectly();
         }
         mIsChineseMode = !mIsChineseMode;
+        if (mSettings != null) {
+            // 中英状态也作为默认值存库：下次唤出输入法沿用上次的模式（设置页可改默认值）
+            mSettings.setBoolAsync(SettingsDb.K_DEFAULT_CHINESE, mIsChineseMode);
+        }
         mSoftShiftState = SHIFT_OFF;
         mAutoSpacePending = false;
         mAllCandidates.clear();
@@ -1247,6 +1329,9 @@ public class SogouImeService extends InputMethodService {
 
     void togglePunctuationMode() {
         mChinesePunctuation = !mChinesePunctuation;
+        if (mSettings != null) {
+            mSettings.setBoolAsync(SettingsDb.K_CHINESE_PUNCTUATION, mChinesePunctuation);
+        }
         // 全角/半角同时切换符号键：¥ ↔ $、<> ↔ 《》、引号 ↔ 中文引号…，键帽要重画
         if (mSoftKeyboardView != null) {
             mSoftKeyboardView.rebuildKeys();
@@ -1297,8 +1382,8 @@ public class SogouImeService extends InputMethodService {
         }
         mFullPinyin = !mFullPinyin;
         mEngine.setFullPinyin(mFullPinyin);
-        if (mPrefs != null) {
-            mPrefs.edit().putBoolean(PREF_FULL_PINYIN, mFullPinyin).apply();
+        if (mSettings != null) {
+            mSettings.setBoolAsync(SettingsDb.K_FULL_PINYIN, mFullPinyin);
         }
         mAllCandidates.clear();
         mCurrentPageCandidates.clear();
@@ -1317,8 +1402,8 @@ public class SogouImeService extends InputMethodService {
             commitRawComposingDirectly();
         }
         mEnCompletion = !mEnCompletion;
-        if (mPrefs != null) {
-            mPrefs.edit().putBoolean(PREF_EN_COMPLETION, mEnCompletion).apply();
+        if (mSettings != null) {
+            mSettings.setBoolAsync(SettingsDb.K_EN_COMPLETION, mEnCompletion);
         }
         mAllCandidates.clear();
         mCurrentPageCandidates.clear();
@@ -1466,6 +1551,9 @@ public class SogouImeService extends InputMethodService {
 
     void toggleFollowCursorMode() {
         mFollowCursorEnabled = !mFollowCursorEnabled;
+        if (mSettings != null) {
+            mSettings.setBoolAsync(SettingsDb.K_FOLLOW_CURSOR, mFollowCursorEnabled);
+        }
         if (!mFollowCursorEnabled) {
             dismissCursorPopup();
         } else {
@@ -1513,6 +1601,27 @@ public class SogouImeService extends InputMethodService {
             mLastCommittedChinese = "";
             recomputeNextWordSuggestions();
         }
+    }
+
+    /** 普通退格：有编码先删编码，否则删光标前一个字符（成对符号一起删），不碰词库 */
+    private void deletePlainBackspace() {
+        if (mComposing.length() > 0) {
+            handleBackspace();
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        if (deleteAutoPairAtCursor(ic)) {
+            return;
+        }
+        CharSequence sel = ic.getSelectedText(0);
+        if (sel != null && sel.length() > 0) {
+            ic.commitText("", 1);
+            return;
+        }
+        ic.deleteSurroundingText(1, 0);
     }
 
     /**
@@ -1628,13 +1737,19 @@ public class SogouImeService extends InputMethodService {
             return;
         }
         clearPendingDelete();
-        mEngine.blockWord(code, text);
-        saveBlockedWords();
-        saveUserWords();
+        // 用户自定义词（自己学出来的）：Shift+Backspace 只是从用户词库删掉，不做屏蔽；
+        // 内置词库里的词才写屏蔽，避免删掉后又被重新学回来
+        boolean userWord = mEngine.isUserWord(code, text);
+        if (userWord) {
+            mEngine.removeUserWord(code, text);
+            showTransientHint("已从用户词库删除「" + text + "」");
+        } else {
+            mEngine.blockWord(code, text);
+            showTransientHint("已屏蔽「" + text + "」");
+        }
         mBarSel = 0;
         mExpandedSel = 0;
         recomputeCandidates();
-        showTransientHint("已删除「" + text + "」");
     }
 
     /** 一条候选实际吃掉的编码（编码为空时退回整段 composing） */
@@ -1653,13 +1768,6 @@ public class SogouImeService extends InputMethodService {
         mPendingDeleteText = null;
         mPendingDeleteAt = 0L;
     }
-
-    private void saveBlockedWords() {
-        if (mPrefs != null) {
-            mPrefs.edit().putString(PREF_BLOCKED_WORDS, mEngine.exportBlockedWords()).apply();
-        }
-    }
-
     /** 计算 Shift+Backspace 需要往前删的字符数（至少 1） */
     private int measureWordDeleteLength(InputConnection ic, String hint) {
         CharSequence cs = ic.getTextBeforeCursor(128, 0);
@@ -2210,7 +2318,6 @@ public class SogouImeService extends InputMethodService {
             // 选的是整词：先把之前攒的单字落库，再把这个词本身记为用户词
             flushSingleStreak();
             mEngine.learnChinesePhrase(consumedCode, text);
-            saveUserWords();
             return;
         }
         long now = android.os.SystemClock.uptimeMillis();
@@ -2238,7 +2345,6 @@ public class SogouImeService extends InputMethodService {
         }
         // 用户明确选出来的组合，不再校验编码与字数是否严格对应
         mEngine.learnUserPhrase(code, text);
-        saveUserWords();
     }
 
     private void commitCandidateInternal(Candidate cand, boolean fromPunctuation) {
@@ -2704,12 +2810,6 @@ public class SogouImeService extends InputMethodService {
                 mCursorPopup.dismiss();
             } catch (Exception ignored) {
             }
-        }
-    }
-
-    private void saveUserWords() {
-        if (mPrefs != null) {
-            mPrefs.edit().putString(PREF_USER_WORDS, mEngine.exportUserWords()).apply();
         }
     }
 

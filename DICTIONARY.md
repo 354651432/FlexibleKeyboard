@@ -8,11 +8,11 @@ APK 启动时由 `ImeEngine` 用 `GZIPInputStream` 读取。要换词库，只�
 | 文件 | 格式（UTF-8，TAB 分列） | 当前规模 |
 | --- | --- | --- |
 | `zh_dict.gz` | `词<TAB>拼'音<TAB>频度`，多字词音节用 `'` 分隔，须与字数相等 | 126,273 行 / 约 1.07 MB |
-| `sogou_dict.gz` | 同上（搜狗社区词库） | 350,000 行 / 约 4.5 MB |
+| `community_dict.gz` | 同上（社区词库） | 350,000 行 / 约 4.5 MB |
 | `wiki_names.gz` | 同上（维基百科条目名裁剪出的专有名词） | 519,405 行 / 约 3.7 MB |
 | `en_dict.gz` | `word<TAB>频度`，全小写，**已按真实词表过滤** | 36,905 词 / 约 180 KB |
 | `next_suggest.gz` | `上文词<TAB>联想1|联想2|...` | 15 组 |
-| `files/user_dict.tsv.gz`（运行时生成） | 同 `zh_dict.gz`，用户导入的搜狗词库 | 视导入内容 |
+| `files/user_dict.tsv.gz`（运行时生成） | 同 `zh_dict.gz`，用户导入的词库 | 视导入内容 |
 
 频度只用于同音/同前缀排序，量级 100~9500 即可；单字约 120~1000，词语约 300~9500。
 
@@ -55,16 +55,16 @@ https://fastly.jsdelivr.net/gh/iDvel/rime-ice@main/cn_dicts/base.dict.yaml
 https://fastly.jsdelivr.net/gh/hermitdave/FrequencyWords@master/content/2018/en/en_50k.txt
 ```
 
-## 3. 关于「搜狗词库」——能用的和不能用的
+## 3. 关于「细胞词库」——能用的和不能用的
 
-**不能**：搜狗官方细胞词库 `.scel` 是专有二进制格式，官方未给出再分发授权，**不能内置进 APK 分发**。
-（`rime-ice` 里的 `double_pinyin_sogou.schema.yaml` 只是「搜狗双拼键位方案」，不是词库；
+**不能**：`.scel` 细胞词库是专有二进制格式，官方未给出再分发授权，**不能内置进 APK 分发**。
+（rime-ice 里的双拼方案文件只是「双拼键位方案」，不是词库；
 `cn_dicts/tencent.dict.yaml` 是腾讯词向量、且不带拼音，无法直接使用。）
 
-**能**：本版已实现 `.scel` 导入 —— 你自己下载的搜狗词库可以合法地导入到手机本地使用：
+**能**：本版已实现 `.scel` 导入 —— 你自己下载的细胞词库可以合法地导入到手机本地使用：
 
-1. 打开 FlexibleKeyboard → 「词库」卡片 → **导入搜狗词库 (.scel)**
-2. 选择手机里的 `.scel` 文件（可先在 `pinyin.sogou.com/dict/` 下载任意细胞词库）
+1. 打开 FlexibleKeyboard → 「词库」卡片 → **导入细胞词库 (.scel)**
+2. 选择手机里的 `.scel` 文件（从词库站点下载任意细胞词库）
 3. 解析后写入应用私有目录 `files/user_dict.tsv.gz`，重启输入法后与新词条合并生效
 
 实现见 `ScelImporter.java`，格式依据（小端、UTF-16LE）：
@@ -76,18 +76,7 @@ https://fastly.jsdelivr.net/gh/hermitdave/FrequencyWords@master/content/2018/en/
 
 已验证：`tools/make_test_scel.py` 合成样本经 `tools/sceltest` 的 JVM 用例解析，词与拼音均正确还原。
 
-**也能**：导入 [StuPeter/Sougou_dict_spider](https://github.com/StuPeter/Sougou_dict_spider) 爬取合并出的文本词库。
-
-该仓库本身只是爬虫（MIT），不含词库数据，需要你自己跑一遍产出词条：
-
-```powershell
-git clone https://github.com/StuPeter/Sougou_dict_spider
-pip install -r Sougou_dict_spider\requirements.txt
-python Sougou_dict_spider\main.py        # 改好 main.py 里的 SavePath / txtSavePath 再跑，下载 + scel2txt
-python Sougou_dict_spider\Mergetxt.py    # 把分类目录合并成一个 txt
-```
-
-产物每行形如 `'ni'hao 你好`（`Scel2Txt.py` 的 `py + " " + word`）。把它拷进手机，在
+**也能**：导入纯文本词库（每行形如 `'ni'hao 你好`，拼音在前或在后都行）。把它拷进手机，在
 「词库」卡片 → **导入词库 (.scel / .txt)** 里选中即可，解析后写入 `files/user_dict.tsv.gz`。
 
 解析实现见 `ScelImporter.importAny()`：
@@ -98,25 +87,23 @@ python Sougou_dict_spider\Mergetxt.py    # 把分类目录合并成一个 txt
 
 JVM 用例：`tools/dpstest/com/ai/flexibleKeyboard/TxtDictTest.java`（`parseTxt` 过滤与归一）。
 
-## 4. 内置搜狗社区词库（sogou_dict.gz）
+## 4. 内置社区词库（community_dict.gz）
 
-来源：`https://github.com/zispace/ciku-ime-sogou`（搜狗词库 txt 集合，1.28 万个文件、约 306 MB）。
-本工程只取其中 38 个「官方推荐 / 大全 / 词汇 / 常用 / 综合 / 专业 / 术语」类词库（约 45 MB），转换、去重、
-按频度截取前 35 万条后打成 `app/src/main/res/raw/sogou_dict.gz`（约 4.5 MB），随 APK 分发，运行时由
-`ImeEngine.loadSogouDictFile()` 载入（与 `zh_dict.gz` 同一套解析，起步时在后台线程加载）。
+词库来自公开整理的社区词库文本集合（原始 txt 约 306 MB，1.28 万个文件，不入包），
+只取其中「官方推荐 / 大全 / 词汇 / 常用 / 综合 / 专业 / 术语」类词库（约 45 MB），转换、去重、
+按频度截取前 35 万条后打成 `app/src/main/res/raw/community_dict.gz`（约 4.5 MB），随 APK 分发，运行时由
+`ImeEngine.loadCommunityDictFile()` 载入（与 `zh_dict.gz` 同一套解析，起步时在后台线程加载）。
 
-转换脚本：`tools/build_ciku.py`
+转换规则：
 
-- `tools/ciku_tree.json`：仓库文件清单（GitHub Trees API 抓取一次即可）
-- 下载走 jsDelivr（`gcore.jsdelivr.net`）镜像，多线程，断点续传（已下过的文件跳过）
-- 原始行格式 `词 <TAB> 拼音(空格分隔) <TAB> 序号`，脚本转为 `词 <TAB> 拼'音 <TAB> 频度`
+- 原始行格式 `词 <TAB> 拼音(空格分隔) <TAB> 序号`，转为 `词 <TAB> 拼'音 <TAB> 频度`
 - 只保留 `音节数 == 字数`、纯汉字、2~8 字的词条；`ü` 统一写作 `v`
 
-校验：`python tools/verify_sogou.py`（输出行数、坏行数、音节数、字长分布）。
+校验：`python tools/verify_community_dict.py`（输出行数、坏行数、音节数、字长分布）。
 
 ## 4b. 百科专名词库（wiki_names.gz）
 
-原因：`zh_dict` + `sogou_dict` 都没有收录人名/专有名词，「祖冲之」「张居正」这种词根本查不到，
+原因：`zh_dict` + `community_dict` 都没有收录人名/专有名词，「祖冲之」「张居正」这种词根本查不到，
 而整句拼装（Viterbi）每个音节只取 6 个高频单字，「祖」排不进前列，于是怎么打都出不来。
 
 来源：[中文维基百科](https://dumps.wikimedia.org/zhwiki/latest/) 条目名 dump
@@ -129,17 +116,14 @@ JVM 用例：`tools/dpstest/com/ai/flexibleKeyboard/TxtDictTest.java`（`parseTx
    （复姓整串匹配），得到 `app/src/main/res/raw/wiki_names.gz`（51.9 万条 / 3.7 MB）
 
 频度统一写 900，低于 `zh_dict` 的常用字词，所以不会把日常用词顶掉；`ImeEngine.loadWikiNamesFile()`
-在后台线程里跟其他词库一起载入（实测 zh_dict 0.30s + sogou 0.99s + wiki 1.18s ≈ 2.9s，一次性）。
+在后台线程里跟其他词库一起载入（实测 zh_dict 0.30s + community 0.99s + wiki 1.18s ≈ 2.9s，一次性）。
 
 ## 5. 相关文件
 
-- `tools/build_ciku.py` 搜狗社区词库下载 + 转换（生成 sogou_dict.gz）
 - `tools/build_wiki_dict.py` 维基百科条目名 → 全量专名词库（中间产物）
 - `tools/trim_wiki_dict.py` 全量专名词库裁剪 → `wiki_names.gz`
-- `tools/verify_sogou.py` 搜狗词库校验
-- `tools/sogou_dl.py` 直连搜狗官网的并发 .scel 爬虫（备用方案，受站点限速影响较慢）
+- `tools/verify_community_dict.py` 社区词库校验
 - `tools/build_dict.py` 词库生成（中文/英文）
 - `tools/verify_dict.py` 词库校验
 - `tools/build_next.py` 联想词生成
 - `tools/make_test_scel.py` + `tools/sceltest/` .scel 解析用例
-- `tools/refactor_split.py`、`tools/split_classes.py`、`tools/fix_imports.py` 单文件拆分辅助脚本（一次性使用）

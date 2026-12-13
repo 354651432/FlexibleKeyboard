@@ -48,7 +48,32 @@ final class ImeEngine {
         mAppContext = context.getApplicationContext();
         if (mAppContext != null) {
             mPicks = PickHistoryDb.get(mAppContext);
+            mSettings = SettingsDb.get(mAppContext);
         }
+    }
+
+    /** settings.db 句柄（状态默认值 / 用户词 / 屏蔽词的唯一持久化位置） */
+    private SettingsDb mSettings = null;
+
+    SettingsDb settings() {
+        return mSettings;
+    }
+
+    /** 学习/删除回调：让服务端把变更单条写进 settings.db，不再整份序列化回写预置文件 */
+    interface LearningListener {
+        void onUserWord(String code, String word, int score);
+
+        void onUserWordRemoved(String code, String word);
+
+        void onBlockedWord(String code, String word);
+
+        void onBlockedWordRemoved(String code, String word);
+    }
+
+    private LearningListener mLearningListener = null;
+
+    void setLearningListener(LearningListener listener) {
+        mLearningListener = listener;
     }
 
     /** 所有合法标准全拼集合 */
@@ -154,7 +179,7 @@ final class ImeEngine {
         }
         long t0 = System.currentTimeMillis();
         loadZhDictFile();
-        loadSogouDictFile();
+        loadCommunityDictFile();
         loadWikiNamesFile();
         loadUserDictFile();
         loadEnDictFile();
@@ -959,7 +984,7 @@ final class ImeEngine {
     }
 
     /**
-     * 按使用历史重排候选（规则参考搜狗）：
+     * 按使用历史重排候选（规则参考主流输入法）：
      * 1) 同一编码下最近上屏的词 → 置顶（记忆上屏）；
      * 2) 累计上屏次数越多加权越高（有上限，避免旧词永久霸榜）；
      * 3) 近 7 天用过的词额外加权，越近越多；
@@ -1254,9 +1279,105 @@ final class ImeEngine {
         }
         int prev = map.containsKey(text) ? map.get(text) : 0;
         map.put(text, prev + 10);
+        if (mLearningListener != null) {
+            mLearningListener.onUserWord(code, text, prev + 10);
+        }
         while (mUserLearned.size() > 120) {
             String oldestKey = mUserLearned.keySet().iterator().next();
             mUserLearned.remove(oldestKey);
+        }
+    }
+
+    // ---------------- 用户词库 / 屏蔽词的内存操作（持久化由服务端回调负责） ----------------
+
+    /** 该编码下这个词是不是用户自己学出来的词 */
+    boolean isUserWord(String code, String text) {
+        if (code == null || text == null) {
+            return false;
+        }
+        LinkedHashMap<String, Integer> map = mUserLearned.get(code);
+        return map != null && map.containsKey(text);
+    }
+
+    /** 从用户词库删掉一个词，返回被删掉的权重（0 表示本来就没有） */
+    int removeUserWord(String code, String text) {
+        if (code == null || text == null) {
+            return 0;
+        }
+        LinkedHashMap<String, Integer> map = mUserLearned.get(code);
+        if (map == null) {
+            return 0;
+        }
+        Integer removed = map.remove(text);
+        if (map.isEmpty()) {
+            mUserLearned.remove(code);
+        }
+        if (removed != null && mLearningListener != null) {
+            mLearningListener.onUserWordRemoved(code, text);
+        }
+        return removed == null ? 0 : removed;
+    }
+
+    /** 解除屏蔽：允许这个词重新出现、也能重新被学习 */
+    boolean unblockWord(String code, String text) {
+        if (code == null || text == null) {
+            return false;
+        }
+        boolean removed = mBlockedWords.remove(blockKey(code, text));
+        if (removed && mLearningListener != null) {
+            mLearningListener.onBlockedWordRemoved(code, text);
+        }
+        return removed;
+    }
+
+    void clearUserLearned() {
+        mUserLearned.clear();
+    }
+
+    void clearBlockedWordMemory() {
+        mBlockedWords.clear();
+    }
+
+    /** 启动时从 settings.db 整表装载用户词 */
+    void loadUserWords(List<SettingsDb.Item> items) {
+        if (items == null) {
+            return;
+        }
+        for (SettingsDb.Item it : items) {
+            if (it == null || it.code == null || it.word == null || it.word.isEmpty()) {
+                continue;
+            }
+            // 清掉历史污染：编码与词对不上的记录直接丢弃（如 ks → 清空）
+            if (!codeFitsChineseText(it.code, it.word)) {
+                continue;
+            }
+            // 已删除（屏蔽）的词不再恢复
+            if (mBlockedWords.contains(blockKey(it.code, it.word))) {
+                continue;
+            }
+            // 旧版本误存的「单字」用户词直接丢弃
+            if (it.word.codePointCount(0, it.word.length()) < 2) {
+                continue;
+            }
+            LinkedHashMap<String, Integer> map = mUserLearned.get(it.code);
+            if (map == null) {
+                map = new LinkedHashMap<>();
+                mUserLearned.put(it.code, map);
+            }
+            map.put(it.word, it.score);
+        }
+    }
+
+    /** 启动时从 settings.db 整表装载屏蔽词 */
+    void loadBlockedWords(List<SettingsDb.Item> items) {
+        if (items == null) {
+            return;
+        }
+        for (SettingsDb.Item it : items) {
+            if (it != null && it.code != null && it.word != null
+                    && !it.code.isEmpty() && !it.word.isEmpty()) {
+                mBlockedWords.add(blockKey(it.code, it.word));
+            }
         }
     }
 
@@ -1286,78 +1407,13 @@ final class ImeEngine {
                 mUserLearned.remove(code);
             }
         }
+        if (mLearningListener != null) {
+            mLearningListener.onBlockedWord(code, text);
+        }
         while (mBlockedWords.size() > 500) {
             java.util.Iterator<String> it = mBlockedWords.iterator();
             it.next();
             it.remove();
-        }
-    }
-
-    String exportBlockedWords() {
-        StringBuilder sb = new StringBuilder();
-        for (String key : mBlockedWords) {
-            if (sb.length() > 0) sb.append(';');
-            sb.append(key);
-        }
-        return sb.toString();
-    }
-
-    void loadBlockedWords(String serialized) {
-        if (serialized == null || serialized.isEmpty()) {
-            return;
-        }
-        for (String item : serialized.split(";")) {
-            int sep = item.indexOf('\u0001');
-            if (sep > 0 && sep < item.length() - 1) {
-                mBlockedWords.add(item);
-            }
-        }
-    }
-
-    String exportUserWords() {
-        StringBuilder sb = new StringBuilder();
-        for (Map.Entry<String, LinkedHashMap<String, Integer>> entry : mUserLearned.entrySet()) {
-            for (Map.Entry<String, Integer> w : entry.getValue().entrySet()) {
-                if (sb.length() > 0) sb.append(';');
-                sb.append(entry.getKey()).append(':').append(w.getKey()).append(':').append(w.getValue());
-            }
-        }
-        return sb.toString();
-    }
-
-    void loadUserWords(String serialized) {
-        if (serialized == null || serialized.isEmpty()) {
-            return;
-        }
-        String[] items = serialized.split(";");
-        for (String item : items) {
-            String[] parts = item.split(":");
-            if (parts.length == 3) {
-                try {
-                    String code = parts[0];
-                    String text = parts[1];
-                    int score = Integer.parseInt(parts[2]);
-                    // 清掉历史污染：编码与词对不上的记录直接丢弃（如 ks → 清空）
-                    if (!codeFitsChineseText(code, text)) {
-                        continue;
-                    }
-                    // 已删除的词不再恢复
-                    if (mBlockedWords.contains(blockKey(code, text))) {
-                        continue;
-                    }
-                    // 旧版本误存的「单字」用户词直接丢弃
-                    if (text.codePointCount(0, text.length()) < 2) {
-                        continue;
-                    }
-                    LinkedHashMap<String, Integer> map = mUserLearned.get(code);
-                    if (map == null) {
-                        map = new LinkedHashMap<>();
-                        mUserLearned.put(code, map);
-                    }
-                    map.put(text, score);
-                } catch (NumberFormatException ignored) {
-                }
-            }
         }
     }
 
@@ -1499,9 +1555,9 @@ final class ImeEngine {
         loadDictFromRaw("zh_dict");
     }
 
-    /** 内置的搜狗社区词库（由 zispace/ciku-ime-sogou 转换而来），格式与 zh_dict 相同 */
-    private void loadSogouDictFile() {
-        loadDictFromRaw("sogou_dict");
+    /** 内置的社区词库（公开语料整理而成），格式与 zh_dict 相同 */
+    private void loadCommunityDictFile() {
+        loadDictFromRaw("community_dict");
     }
 
     /**
@@ -1589,7 +1645,7 @@ final class ImeEngine {
         fList.add(we);
     }
 
-    /** 用户导入的词库（如搜狗 .scel 转换结果），位于应用私有目录，格式与 zh_dict 相同 */
+    /** 用户导入的词库（如 .scel 转换结果），位于应用私有目录，格式与 zh_dict 相同 */
     private void loadUserDictFile() {
         if (mAppContext == null) {
             return;

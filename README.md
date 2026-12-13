@@ -6,7 +6,7 @@ Android 原生输入法：**微软双拼**中文整句输入 + 英文前缀提�
 
 ```
 app/src/main/java/com/ai/flexibleKeyboard/
-  SogouImeService.java          输入法服务本体：生命周期、物理/蓝牙键盘事件、上屏与翻页、UI 组装
+  FlexibleKeyboardInputMethodService.java  输入法服务本体：生命周期、物理/蓝牙键盘事件、上屏与翻页、UI 组装
   ImeEngine.java                双拼解码（声母/韵母表、半音节、Viterbi 整句）+ 候选排序 + 词库文件加载
   Candidate.java                候选词模型
   WordEntry.java                多字词条目
@@ -17,13 +17,13 @@ app/src/main/java/com/ai/flexibleKeyboard/
   CursorCandidatePopupView.java 光标跟随候选窗
   ExpandedCandidateView.java    展开候选网格
   SoftKeyboardView.java         自绘软键盘（第 2 行 l 后为专用 ing 键）
-  ScelImporter.java             搜狗细胞词库 .scel 导入（本地解析，不随包分发）
+  ScelImporter.java             细胞词库 .scel 导入（本地解析，不随包分发）
   PickHistoryDb.java            候选词调频记录（SQLite: files/picks.db）
   MainActivity.java             桌面入口：启用/切换输入法、输入测试、词库导入、键位表
 
 app/src/main/res/raw/
   zh_dict.gz                    中文基础词库（词 / 拼音 / 频度）
-  sogou_dict.gz                 内置搜狗社区词库（zispace/ciku-ime-sogou 转换，35 万条）
+  community_dict.gz             内置社区词库（公开词库整理，35 万条）
   en_dict.gz                    英文词库（词 / 频度）
   next_suggest.gz               下一词联想
 ```
@@ -51,7 +51,7 @@ app/src/main/res/raw/
 
 ## 候选词动态调频（SQLite）
 
-每次上屏都会记录 `(双拼编码 → 词, 次数, 最近时间, 上次位次)` 到 `files/picks.db`，排序规则参考搜狗：
+每次上屏都会记录 `(双拼编码 → 词, 次数, 最近时间, 上次位次)` 到 `files/picks.db`，排序规则参考主流输入法：
 
 1. 同一编码下**最近一次上屏的词直接置顶**（记忆上屏，14 天内有效）；
 2. 累计上屏次数越多加权越高（上限 4000，避免老词永久霸榜）；
@@ -119,6 +119,5 @@ powershell -ExecutionPolicy Bypass -File build_apk.ps1
 
 ## 词库导入
 
-「词库」卡片支持两种文件：`.scel` 细胞词库，或
-[Sougou_dict_spider](https://github.com/StuPeter/Sougou_dict_spider) 爬虫合并出的 `.txt`（每行 `'ni'hao 你好`）。
+「词库」卡片支持两种文件：`.scel` 细胞词库，或纯文本词库 `.txt`（每行 `'ni'hao 你好`）。
 详见 [DICTIONARY.md](DICTIONARY.md)。

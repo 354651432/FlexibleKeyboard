@@ -5,6 +5,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.util.Log;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -14,7 +15,7 @@ import java.util.concurrent.Executors;
 /**
  * 候选词动态调频记录（SQLite 持久化）。
  *
- * <p>参考搜狗输入法的调频规则：
+ * <p>参考主流拼音输入法的调频规则：
  * <ul>
  *   <li>同一编码下最近一次上屏的词，下次直接置顶（记忆上屏）；</li>
  *   <li>累计上屏次数越多，加权越高；</li>
@@ -28,8 +29,11 @@ final class PickHistoryDb extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "picks.db";
     private static final int DB_VERSION = 1;
+    private static final String TAG = "PickHistoryDb";
     private static final String TABLE = "picks";
     private static final int MAX_ROWS = 30000;
+    /** 内存缓存里的编码数上限（DB 会 prune，内存也要跟上，否则长期使用只增不减） */
+    private static final int MAX_CACHE_CODES = 4000;
 
     static final class Rec {
         int cnt;
@@ -59,11 +63,14 @@ final class PickHistoryDb extends SQLiteOpenHelper {
         return inst;
     }
 
-    /** code -> (word -> Rec) */
-    private final Map<String, Map<String, Rec>> mCache = new HashMap<>();
+    /** code -> (word -> Rec)，按插入顺序做 FIFO 淘汰，防止长期使用只增不减 */
+    private final Map<String, Map<String, Rec>> mCache = new java.util.LinkedHashMap<>();
     private final ExecutorService mWriter = Executors.newSingleThreadExecutor();
     private volatile boolean mCacheLoaded = false;
-    private SQLiteDatabase mDb;
+    private volatile SQLiteDatabase mDb;
+    /** 上屏计数：每写 N 次才做一次 COUNT(*) 判断是否需要 prune，避免每次选词都全表扫描 */
+    private int mWritesSincePrune = 0;
+    private static final int PRUNE_CHECK_EVERY = 128;
 
     private PickHistoryDb(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
@@ -83,8 +90,19 @@ final class PickHistoryDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        db.execSQL("DROP TABLE IF EXISTS " + TABLE);
-        onCreate(db);
+        // 不再 DROP：调频历史属于用户数据，宁可保留旧表结构也不整表清空
+        try {
+            db.execSQL("CREATE TABLE IF NOT EXISTS " + TABLE + " ("
+                    + "code TEXT NOT NULL,"
+                    + "word TEXT NOT NULL,"
+                    + "cnt INTEGER NOT NULL DEFAULT 0,"
+                    + "last_at INTEGER NOT NULL DEFAULT 0,"
+                    + "last_pos INTEGER NOT NULL DEFAULT 0,"
+                    + "PRIMARY KEY(code, word))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_picks_last ON " + TABLE + "(last_at)");
+        } catch (Exception e) {
+            Log.w(TAG, "onUpgrade 失败", e);
+        }
     }
 
     private SQLiteDatabase db() {
@@ -133,14 +151,16 @@ final class PickHistoryDb extends SQLiteOpenHelper {
         }
     }
 
-    /** 取某编码下的历史记录集合（可能为空，永不为 null）。 */
+    /** 取某编码下的历史记录集合（返回快照，绝不把内部可变 Map 暴露给调用方）。 */
     Map<String, Rec> forCode(String code) {
         warmUp();
-        Map<String, Rec> m;
         synchronized (mCache) {
-            m = mCache.get(code);
+            Map<String, Rec> m = mCache.get(code);
+            if (m == null || m.isEmpty()) {
+                return java.util.Collections.<String, Rec>emptyMap();
+            }
+            return new HashMap<>(m);
         }
-        return m != null ? m : java.util.Collections.<String, Rec>emptyMap();
     }
 
     /** 某编码下最近一次上屏的词（用于置顶），没有则 null。 */
@@ -177,14 +197,32 @@ final class PickHistoryDb extends SQLiteOpenHelper {
                 r.lastAt = now;
                 r.lastPos = pos;
             }
+            // 内存缓存也做上限保护：超了就丢掉最早进来的编码（DB 里仍然保留，回查时会再装回来）
+            while (mCache.size() > MAX_CACHE_CODES) {
+                java.util.Iterator<String> it = mCache.keySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                it.next();
+                it.remove();
+            }
         }
         mWriter.execute(() -> {
             try {
-                ContentValues upd = new ContentValues();
-                upd.put("last_at", now);
-                upd.put("last_pos", pos);
-                int rows = db().update(TABLE, upd, "code=? AND word=?",
-                        new String[]{code, word});
+                // 一条 SQL 完成「次数 +1 / 刷新时间 / 记录位次」；没命中再插入
+                db().execSQL("UPDATE " + TABLE
+                                + " SET cnt = cnt + 1, last_at = ?, last_pos = ? WHERE code = ? AND word = ?",
+                        new Object[]{now, pos, code, word});
+                Cursor hit = null;
+                int rows;
+                try {
+                    hit = db().rawQuery("SELECT changes()", null);
+                    rows = hit.moveToFirst() ? hit.getInt(0) : 0;
+                } finally {
+                    if (hit != null) {
+                        hit.close();
+                    }
+                }
                 if (rows == 0) {
                     ContentValues ins = new ContentValues();
                     ins.put("code", code);
@@ -194,13 +232,13 @@ final class PickHistoryDb extends SQLiteOpenHelper {
                     ins.put("last_pos", pos);
                     db().insertWithOnConflict(TABLE, null, ins,
                             SQLiteDatabase.CONFLICT_IGNORE);
-                } else {
-                    db().execSQL("UPDATE " + TABLE + " SET cnt = cnt + 1 WHERE code=? AND word=?",
-                            new Object[]{code, word});
                 }
-                pruneIfNeeded();
-            } catch (Exception ignored) {
-                // 落库失败仅影响持久化，内存调频仍生效
+                if (++mWritesSincePrune >= PRUNE_CHECK_EVERY) {
+                    mWritesSincePrune = 0;
+                    pruneIfNeeded();
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "记录调频失败", e);
             }
         });
     }
