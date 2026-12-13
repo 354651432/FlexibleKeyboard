@@ -424,7 +424,7 @@ final class SoftKeyboardView extends View {
                 bg = COLOR_KEY_PRESSED;
             } else if (k.isPrimary) {
                 bg = COLOR_ACCENT_BLUE;
-            } else if (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+            } else if (k.code == CODE_SHIFT && shiftVisualOn()) {
                 bg = COLOR_ACCENT_BLUE;
             } else if (k.isFunc) {
                 bg = COLOR_KEY_FUNC_BG;
@@ -436,7 +436,7 @@ final class SoftKeyboardView extends View {
 
             // 绘制主标签
             String text = resolveDisplayLabel(k);
-            boolean lightText = k.isPrimary || (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+            boolean lightText = k.isPrimary || (k.code == CODE_SHIFT && shiftVisualOn());
             mLabelPaint.setColor(lightText ? Color.WHITE : COLOR_TEXT_DARK);
             mLabelPaint.setTextSize(k.label.length() > 1 && k.commitText == null ? sp(13.5f) : sp(19f));
             mLabelPaint.setTypeface((k.isPrimary || k.code == CODE_SPACE)
@@ -639,12 +639,25 @@ final class SoftKeyboardView extends View {
             return ime.mSoftShiftState == SogouImeService.SHIFT_LOCK ? "⇪" : "⇧";
         }
         if (k.code >= 'a' && k.code <= 'z') {
-            if (!ime.mIsChineseMode && ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+            if (ime.mIsChineseMode) {
                 return k.label.toUpperCase(Locale.ROOT);
             }
-            return ime.mIsChineseMode ? k.label.toUpperCase(Locale.ROOT) : k.label;
+            // 英文模式：虚拟键的 shift（一次/锁定）或蓝牙键盘按住 shift 都显示大写，
+            // 保证屏幕键面跟物理键盘的 shift 状态一致
+            return shiftVisualOn() ? k.label.toUpperCase(Locale.ROOT) : k.label;
         }
         return k.label;
+    }
+
+    /** Shift 是否点亮：虚拟键自身的 shift（一次/锁定）或蓝牙键盘正按住 shift（仅英文模式） */
+    private boolean shiftVisualOn() {
+        if (ime == null) {
+            return false;
+        }
+        if (ime.mSoftShiftState != SogouImeService.SHIFT_OFF) {
+            return true;
+        }
+        return !ime.mIsChineseMode && ime.mHwShiftDown;
     }
 
     @Override
@@ -742,7 +755,7 @@ final class SoftKeyboardView extends View {
         float oy = Math.max(k.rect.top, Math.min(k.rect.bottom, y));
         long now = SystemClock.uptimeMillis();
         boolean lightKey = k.isPrimary
-                || (k.code == CODE_SHIFT && ime.mSoftShiftState != SogouImeService.SHIFT_OFF);
+                || (k.code == CODE_SHIFT && shiftVisualOn());
         int color = lightKey ? 0xFFFFFFFF : COLOR_ACCENT_BLUE;
         mFxList.add(new KeyFx(new RectF(k.rect), ox, oy, now,
                 ripple ? FX_RIPPLE_MS : FX_FLASH_MS, ripple, color));

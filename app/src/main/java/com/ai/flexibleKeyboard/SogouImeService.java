@@ -788,8 +788,19 @@ public class SogouImeService extends InputMethodService {
 
         if (keyCode == KeyEvent.KEYCODE_SHIFT_LEFT || keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT) {
             mHwShiftDown = true;
+            // 虚拟键面跟着物理 shift 变：英文模式下字母键显示大写
             refreshAllBars();
             return super.onKeyDown(keyCode, event);
+        }
+        // 部分蓝牙栈在组合键事件里不带 shift meta（例如 Shift+Backspace 的 DEL 事件），
+        // 这条组合键的 shift 判定要用「兜底校正之前」的状态，否则 Shift+Backspace 永远不生效。
+        boolean shiftComboForDel = (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
+                && (mHwShiftDown || event.isShiftPressed());
+        // 兜底校正：蓝牙栈 / 部分 ROM 会吞掉 shift 的抬起事件，导致键面一直停在大写。
+        // 任何一个非 shift 按键的事件里，只要 meta 里没有 shift，就把状态收回来。
+        if (mHwShiftDown && !event.isShiftPressed()) {
+            mHwShiftDown = false;
+            refreshAllBars();
         }
         if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
             mHwAltDown = true;
@@ -800,7 +811,7 @@ public class SogouImeService extends InputMethodService {
             return super.onKeyDown(keyCode, event);
         }
 
-        boolean shiftPressed = mHwShiftDown || event.isShiftPressed();
+        boolean shiftPressed = shiftComboForDel || mHwShiftDown || event.isShiftPressed();
         boolean ctrlPressed = mHwCtrlDown || event.isCtrlPressed();
         boolean altOrMeta = event.isAltPressed() || event.isMetaPressed();
 
@@ -846,8 +857,13 @@ public class SogouImeService extends InputMethodService {
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
-                // Ctrl+Backspace：把整段编码连同候选一起清掉，删完不能还挂着候选窗
-                clearComposingAndCandidates();
+                // Ctrl+Backspace：中文按「词」删（候选词二次确认）；
+                // 英文不碰候选词库，只把当前这一整个英文词从编辑器里删掉，与拼音删编码一致
+                if (mIsChineseMode) {
+                    handleWordDelete();
+                } else {
+                    deleteEnglishWordByCtrl();
+                }
                 swallow(keyCode);
                 return true;
             }
@@ -860,13 +876,13 @@ public class SogouImeService extends InputMethodService {
             return true;
         }
         if (altOrMeta || mHwAltDown) {
-            // Alt+Backspace：与 Ctrl+Backspace 行为一致——编码和候选一起清掉，不留候选窗
+            // Alt+Backspace：与 Ctrl+Backspace 一致——按「词」删，删完不留候选窗
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
                 if (mHwAltCodeBuf.length() > 0) {
                     mHwAltCodeBuf.setLength(0);
                     mAltHandler.removeCallbacks(mAltCommitTask);
                 }
-                clearComposingAndCandidates();
+                handleWordDelete();
                 swallow(keyCode);
                 return true;
             }
@@ -1043,7 +1059,10 @@ public class SogouImeService extends InputMethodService {
         // 6) 字母键 A-Z
         if (keyCode >= KeyEvent.KEYCODE_A && keyCode <= KeyEvent.KEYCODE_Z) {
             char lower = (char) ('a' + (keyCode - KeyEvent.KEYCODE_A));
-            boolean upper = shiftPressed ^ event.isCapsLockOn();
+            // 虚拟键盘的 shift（锁死 / 一次性）对物理键盘生效：屏幕键面大写时，敲蓝牙键盘也出大写。
+            // 中文模式不参与（否则会把拼音打成大写字母），仍只看物理 shift。
+            boolean softShift = !mIsChineseMode && mSoftShiftState != SHIFT_OFF;
+            boolean upper = shiftPressed ^ event.isCapsLockOn() ^ softShift;
             if (mIsChineseMode) {
                 // 中文模式下 Shift+字母 且当前无编码时，直接输出大写字母方便中英混输
                 if (shiftPressed && mComposing.length() == 0) {
@@ -1053,6 +1072,11 @@ public class SogouImeService extends InputMethodService {
                 }
             } else {
                 appendComposingChar(upper ? Character.toUpperCase(lower) : lower);
+            }
+            // 一次性 shift：用掉一个大写就回小写；锁死状态保持不动
+            if (mSoftShiftState == SHIFT_ONCE) {
+                mSoftShiftState = SHIFT_OFF;
+                refreshAllBars();
             }
             swallow(keyCode);
             return true;
@@ -1492,32 +1516,48 @@ public class SogouImeService extends InputMethodService {
     }
 
     /**
-     * Ctrl+Backspace / Alt+Backspace 共用：丢掉整段编码并清空候选，删完不能还挂着候选条。
-     * 没有编码时退化为删编辑器里的一个字符。
+     * 英文模式的 Ctrl+Backspace：跟拼音删编码一个意思——把正在输入的整段英文从编辑器里删掉，
+     * 不做候选词删除、不写屏蔽词库。有选区就先清选区，没有编码就删到上一个空白。
      */
-    private void clearComposingAndCandidates() {
+    private void deleteEnglishWordByCtrl() {
+        mAutoSpacePending = false;
+        flushSingleStreak();
         clearPendingDelete();
         InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            resetComposingState(false);
+            return;
+        }
+        CharSequence selected = ic.getSelectedText(0);
+        if (!TextUtils.isEmpty(selected)) {
+            ic.commitText("", 1);
+            resetComposingState(false);
+            return;
+        }
         if (mComposing.length() > 0) {
-            if (ic != null) {
-                ic.setComposingText("", 1);
-                ic.finishComposingText();
-            }
-        } else if (ic != null) {
-            ic.deleteSurroundingText(1, 0);
+            // 正在输入的英文整段（含补全前缀）一次性丢掉，候选窗随之消失
+            ic.setComposingText("", 1);
+            ic.finishComposingText();
+            resetComposingState(false);
+            return;
+        }
+        int n = measureWordDeleteLength(ic, "");
+        if (n > 0) {
+            ic.deleteSurroundingText(n, 0);
         }
         resetComposingState(false);
     }
 
     /**
-     * Shift + Backspace：按「词」删。
+     * Ctrl/Alt/Shift + Backspace 共用：按「词」删。
+     * - 有编码且有候选：删掉当前高亮那条候选词（二次确认）
      * - 有编码：整段编码直接丢弃（不能删成半截拼音），候选一并清空
      * - 无编码：中文整词（最近上屏的候选）优先，英文删到上一个空格，纯标点/汉字退化为删一个字
      */
     private void handleWordDelete() {
         mAutoSpacePending = false;
         flushSingleStreak();
-        // 候选窗正在显示候选时：Shift+Backspace = 删掉当前高亮那条候选词（带二次确认）
+        // 候选窗正在显示候选时：Ctrl/Alt/Shift+Backspace = 删掉当前高亮那条候选词（带二次确认）
         if (mComposing.length() > 0 && !mCurrentPageCandidates.isEmpty()) {
             deleteSelectedCandidateWord();
             return;
