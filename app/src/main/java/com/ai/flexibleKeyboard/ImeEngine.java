@@ -427,6 +427,9 @@ final class ImeEngine {
             List<Map.Entry<String, Integer>> learnedList = new ArrayList<>(learnedMap.entrySet());
             Collections.sort(learnedList, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
             for (Map.Entry<String, Integer> e : learnedList) {
+                if (!codeFitsChineseText(code, e.getKey())) {
+                    continue;
+                }
                 if (seen.add(e.getKey())) {
                     results.add(new Candidate(e.getKey(), pairs * 2, 1000000 + e.getValue(), true));
                 }
@@ -769,6 +772,9 @@ final class ImeEngine {
             List<Map.Entry<String, Integer>> learnedList = new ArrayList<>(learnedMap.entrySet());
             Collections.sort(learnedList, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
             for (Map.Entry<String, Integer> e : learnedList) {
+                if (!codeFitsChineseText(code, e.getKey())) {
+                    continue;
+                }
                 if (seen.add(e.getKey())) {
                     results.add(new Candidate(e.getKey(), fullLen, 1000000 + e.getValue(), true));
                 }
@@ -1169,8 +1175,53 @@ final class ImeEngine {
         return out;
     }
 
+    /**
+     * 一段中文是否真的能由这个编码打出来。学习词库用它做守门员：
+     * 例如历史版本曾把「清空」（2 个字）记到编码 ks（1 个音节）下，
+     * 之后每次敲 ks 都把「清空」顶在第一位，属于纯拼音硬凑，必须挡住。
+     */
+    boolean codeFitsChineseText(String code, String text) {
+        if (code == null || code.isEmpty() || text == null || text.isEmpty()) {
+            return true;
+        }
+        return codeFitsAsShuangpin(code, text) || codeFitsAsFullPinyin(code, text);
+    }
+
+    /** 双拼：字数 == 双键对数（尾部多一个声母键时可多补一个字） */
+    private boolean codeFitsAsShuangpin(String code, String text) {
+        int chars = text.codePointCount(0, text.length());
+        int pairs = code.length() / 2;
+        if (pairs == 0) {
+            return chars <= 1;
+        }
+        if (chars == pairs) {
+            return true;
+        }
+        return (code.length() % 2 == 1) && chars == pairs + 1;
+    }
+
+    /** 全拼：字数 == 切分出的音节数（尾部存在半截音节时可多补一个字） */
+    private boolean codeFitsAsFullPinyin(String code, String text) {
+        if (mValidPinyins == null || mValidPinyins.isEmpty()) {
+            return false;
+        }
+        FullSplit sp = splitFullPinyin(code.toLowerCase(Locale.ROOT));
+        int chars = text.codePointCount(0, text.length());
+        int syl = sp.syllables.size();
+        if (syl == 0) {
+            return chars <= 1;
+        }
+        if (chars == syl) {
+            return true;
+        }
+        return !sp.tail.isEmpty() && chars == syl + 1;
+    }
+
     void learnChinesePhrase(String shuangpinCode, String text) {
         if (shuangpinCode == null || shuangpinCode.length() < 2 || text == null || text.isEmpty()) {
+            return;
+        }
+        if (!codeFitsChineseText(shuangpinCode, text)) {
             return;
         }
         LinkedHashMap<String, Integer> map = mUserLearned.get(shuangpinCode);
@@ -1209,6 +1260,10 @@ final class ImeEngine {
                     String code = parts[0];
                     String text = parts[1];
                     int score = Integer.parseInt(parts[2]);
+                    // 清掉历史污染：编码与词对不上的记录直接丢弃（如 ks → 清空）
+                    if (!codeFitsChineseText(code, text)) {
+                        continue;
+                    }
                     LinkedHashMap<String, Integer> map = mUserLearned.get(code);
                     if (map == null) {
                         map = new LinkedHashMap<>();

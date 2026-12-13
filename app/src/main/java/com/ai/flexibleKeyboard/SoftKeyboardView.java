@@ -148,16 +148,32 @@ final class SoftKeyboardView extends View {
         }
     }
 
-    /** 面板行数：字母 4 行、数字符号 4 行（表情已独立成窗口） */
+    /** 面板行数：字母 4 行、数字符号 5 行（108 键标准键盘上的符号全量，表情已独立成窗口） */
     private int rowCount() {
-        return 4;
+        return ime != null && ime.mKeyboardLayoutMode != 0 ? 5 : 4;
+    }
+
+    /** 符号面板 5 行时页高不够，行高收一点，避免最后一行被屏幕底边裁掉 */
+    private int currentRowHeightDp() {
+        return ime != null && ime.mKeyboardLayoutMode != 0 ? KEY_ROW_HEIGHT_DP - 8 : KEY_ROW_HEIGHT_DP;
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        int w = MeasureSpec.getSize(widthMeasureSpec);
-        int h = dp(KEY_ROW_HEIGHT_DP * rowCount() + 22);
+        int w = effectiveWidth(MeasureSpec.getSize(widthMeasureSpec));
+        int h = dp(currentRowHeightDp() * rowCount() + 22);
         setMeasuredDimension(w, h);
+    }
+
+    /**
+     * 旋转后输入法窗口有时仍带着旧方向的宽度（键会画到屏幕外），
+     * 取“视图宽度”和“当前屏幕宽度”的较小值，保证键位永远落在可视区域内
+     */
+    private int effectiveWidth(int viewWidth) {
+        int screen = getResources().getDisplayMetrics().widthPixels;
+        if (viewWidth <= 0) return screen;
+        if (screen <= 0) return viewWidth;
+        return Math.min(viewWidth, screen);
     }
 
     private void buildLayout(int width) {
@@ -166,7 +182,7 @@ final class SoftKeyboardView extends View {
         int padTop = dp(6);
         int gapX = dp(4);
         int gapY = dp(5);
-        int rowH = dp(KEY_ROW_HEIGHT_DP);
+        int rowH = dp(currentRowHeightDp());
 
         if (ime.mKeyboardLayoutMode == 0) {
             // Row 1: Q..P
@@ -229,39 +245,33 @@ final class SoftKeyboardView extends View {
                 cx += kw + gapX;
             }
         } else {
-            // 数字符号面板
-            String[] s1 = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
-            addCharRow(s1, 0, width, padX, padTop, gapX, rowH);
+            // 数字符号面板：按 108 键标准键盘的全量符号排布（数字 + 全部 ASCII 标点 + ¥ / ·）
+            // 键帽跟随"全角/半角"切换：¥ ↔ $、< > ↔ 《 》、引号 ↔ 中文引号…
+            String[] s1 = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "¥"};
+            addSymbolRow(s1, width, padX, padTop, gapX, rowH);
 
-            String[] s2 = {"-", "=", "/", ":", ";", "(", ")", "!", "?", "@"};
-            addCharRow(s2, 1, width, padX, padTop + rowH + gapY, gapX, rowH);
+            String[] s2 = {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "-"};
+            addSymbolRow(s2, width, padX, padTop + rowH + gapY, gapX, rowH);
 
-            float y3 = padTop + (rowH + gapY) * 2;
-            String[] s3 = {"+", "*", "_", "\"", "'", "<", ">", "~", "\\"};
-            float unit3 = (width - padX * 2 - gapX * 9f) / 10.6f;
-            float x = padX;
-            for (String ch : s3) {
-                KeyDef k = new KeyDef(ch, "", ch.charAt(0), false, false);
-                k.rect.set(x, y3, x + unit3, y3 + rowH);
-                mKeys.add(k);
-                x += unit3 + gapX;
-            }
-            KeyDef bsKey = new KeyDef("⌫", "", CODE_BACKSPACE, true, false);
-            bsKey.rect.set(x, y3, width - padX, y3 + rowH);
-            mKeys.add(bsKey);
+            String[] s3 = {"_", "=", "+", "[", "]", "{", "}", "\\", "|", ";", ":"};
+            addSymbolRow(s3, width, padX, padTop + (rowH + gapY) * 2, gapX, rowH);
 
-            float y4 = padTop + (rowH + gapY) * 3;
-            float usable4 = width - padX * 2 - gapX * 4f;
-            float[] w4 = {0.16f, 0.16f, 0.16f, 0.36f, 0.16f};
-            String[] l4 = {"abc", "😀", "中/英", "空格", "回车"};
-            int[] c4 = {CODE_ALPHA_SWITCH, CODE_EMOJI_SWITCH, CODE_MODE_SWITCH, CODE_SPACE, CODE_ENTER};
-            boolean[] f4 = {true, true, true, false, true};
-            boolean[] p4 = {false, false, false, false, true};
+            String[] s4 = {"'", "\"", ",", ".", "<", ">", "/", "?", "`", "~", "·"};
+            addSymbolRow(s4, width, padX, padTop + (rowH + gapY) * 3, gapX, rowH);
+
+            float y5 = padTop + (rowH + gapY) * 4;
+            float usable5 = width - padX * 2 - gapX * 5f;
+            float[] w5 = {0.13f, 0.11f, 0.15f, 0.11f, 0.28f, 0.15f};
+            String[] l5 = {"abc", "😀", "中/英", "⌫", "空格", "回车"};
+            int[] c5 = {CODE_ALPHA_SWITCH, CODE_EMOJI_SWITCH, CODE_MODE_SWITCH,
+                    CODE_BACKSPACE, CODE_SPACE, CODE_ENTER};
+            boolean[] f5 = {true, true, true, true, false, true};
+            boolean[] p5 = {false, false, false, false, false, true};
             float cx = padX;
-            for (int i = 0; i < l4.length; i++) {
-                float kw = usable4 * w4[i];
-                KeyDef k = new KeyDef(l4[i], "", c4[i], f4[i], p4[i]);
-                k.rect.set(cx, y4, cx + kw, y4 + rowH);
+            for (int i = 0; i < l5.length; i++) {
+                float kw = usable5 * w5[i];
+                KeyDef k = new KeyDef(l5[i], "", c5[i], f5[i], p5[i]);
+                k.rect.set(cx, y5, cx + kw, y5 + rowH);
                 mKeys.add(k);
                 cx += kw + gapX;
             }
@@ -294,9 +304,31 @@ final class SoftKeyboardView extends View {
         }
     }
 
+    /** 符号键：键帽文字由 IME 按当前全角/半角状态给出，上屏字符仍是 ASCII 键值 */
+    private void addSymbolRow(String[] codes, int width, int padX, float topY, int gapX, int rowH) {
+        float kw = (width - padX * 2 - (codes.length - 1) * gapX) / (float) codes.length;
+        float x = padX;
+        for (String code : codes) {
+            char ch = code.charAt(0);
+            String label = ime != null ? ime.symbolKeyLabel(ch) : code;
+            KeyDef k = new KeyDef(label, "", ch, false, false);
+            k.rect.set(x, topY, x + kw, topY + rowH);
+            mKeys.add(k);
+            x += kw + gapX;
+        }
+    }
+
+    /** 全角/半角切换后重画键帽 */
+    void rebuildKeys() {
+        mKeys.clear();
+        mLastWidth = 0;
+        requestLayout();
+        invalidate();
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
-        int w = getWidth();
+        int w = effectiveWidth(getWidth());
         if (w <= 0) return;
         if (w != mLastWidth || mKeys.isEmpty()) {
             mLastWidth = w;
@@ -526,7 +558,7 @@ final class SoftKeyboardView extends View {
                             invalidate();
                         }
                     }
-                } else if (Character.isDigit(ch)) {
+                } else if (Character.isDigit(ch) && ime.mKeyboardLayoutMode == 0) {
                     if (ime.mComposing.length() > 0 && ch >= '1' && ch <= '9') {
                         int idx = (ch - '1');
                         if (idx < ime.mCurrentPageCandidates.size()) {
@@ -538,9 +570,9 @@ final class SoftKeyboardView extends View {
                     } else {
                         ime.commitCharWithSmartState(ch);
                     }
-                } else if (ime.mComposing.length() > 0 && ch == '-') {
+                } else if (ime.mComposing.length() > 0 && ch == '-' && ime.mKeyboardLayoutMode == 0) {
                     ime.prevPage();
-                } else if (ime.mComposing.length() > 0 && ch == '=') {
+                } else if (ime.mComposing.length() > 0 && ch == '=' && ime.mKeyboardLayoutMode == 0) {
                     ime.nextPage();
                 } else {
                     ime.handleSymbolInput(ch);

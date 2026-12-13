@@ -132,6 +132,8 @@ public class SogouImeService extends InputMethodService {
     boolean mEnCompletion = true;
     boolean mChinesePunctuation = true;  // true=中文全角标点, false=英文半角标点
     boolean mHardwareKeyboardActive = false;
+    /** 供 onConfigurationChanged 判断"硬件键盘真的插拔了"，旋转屏幕不算 */
+    private boolean mLastHwActiveForConfig = false;
     boolean mForceShowSoftKeyboard = false;
     boolean mForceHideSoftKeyboard = false;
     boolean mShowCandidateExpanded = false;
@@ -285,21 +287,52 @@ public class SogouImeService extends InputMethodService {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        boolean prev = mHardwareKeyboardActive;
+        boolean wasShown = isInputViewShown();
         refreshHardwareKeyboardStatus();
-        if (prev != mHardwareKeyboardActive) {
-            mForceShowSoftKeyboard = false;
-            mForceHideSoftKeyboard = false;
+        // 旋转屏幕也会走到这里，但硬件键盘是否"真插拔"要单独判断：
+        // 以前只要 mHardwareKeyboardActive 变化就清掉 mForceShowSoftKeyboard，
+        // 结果竖屏下被系统判成有硬件键盘 → 软键盘面板直接被藏起来（"旋转后键盘消失"）。
+        boolean hwChanged = (mLastHwActiveForConfig != mHardwareKeyboardActive);
+        mLastHwActiveForConfig = mHardwareKeyboardActive;
+        if (hwChanged) {
             // 物理键盘插拔会改变窗口布局，锚点一并重置
             mHasValidCursorAnchor = false;
             dismissCursorPopup();
             requestCursorMonitor();
             if (!mHardwareKeyboardActive) {
+                mForceHideSoftKeyboard = false;
                 mForceShowSoftKeyboard = true;
                 requestShowSelf(FORCE_SHOW_INPUT_FLAGS);
             }
-            updateInputViewShown();
-            updateCandidateBarVisibility();
+        }
+        // 旋转后宽高都变了：键位缓存的宽度作废，必须重建，否则整块面板按旧宽度绘制甚至画不出来
+        if (mSoftKeyboardView != null) {
+            mSoftKeyboardView.rebuildKeys();
+        }
+        // 旋转瞬间子 View 仍带着旧宽度（有的 ROM 不会重新测量输入法窗口），
+        // 这里在下一帧把输入视图重新挂一次，强制按新屏幕尺寸重新测量，否则键会按旧宽度画到屏幕外
+        final View inputRoot = mInputRootView;
+        if (inputRoot != null) {
+            inputRoot.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (mInputRootView != inputRoot) return;
+                    inputRoot.setLayoutParams(new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    inputRoot.requestLayout();
+                    setInputView(inputRoot);
+                    if (mSoftKeyboardView != null) {
+                        mSoftKeyboardView.rebuildKeys();
+                    }
+                    refreshAllBars();
+                }
+            });
+        }
+        updateInputViewShown();
+        updateCandidateBarVisibility();
+        // 旋转前输入法是在显示的，系统却把它收起了（部分 ROM 会这样）：主动再要一次
+        if (wasShown && !isInputViewShown() && !mForceHideSoftKeyboard) {
+            requestShowSelf(FORCE_SHOW_INPUT_FLAGS);
         }
         refreshAllBars();
     }
@@ -373,7 +406,11 @@ public class SogouImeService extends InputMethodService {
         mCurrentEditorInfo = attribute;
         mHasValidCursorAnchor = false;
         dismissCursorPopup();
-        resetComposingState(false);
+        // 旋转屏幕/应用重启输入连接（restarting=true）时，编辑框里的编码还在，
+        // 不能把内部编码状态清掉，否则状态栏的声母/韵母和候选会凭空消失
+        if (!restarting) {
+            resetComposingState(false);
+        }
         refreshHardwareKeyboardStatus();
         mAutoSpacePending = false;
         mLastCommittedChinese = "";
@@ -1058,17 +1095,55 @@ public class SogouImeService extends InputMethodService {
         mCurrentPageCandidates.clear();
         mPageIndex = 0;
         if (mSoftKeyboardView != null) {
-            mSoftKeyboardView.invalidate();
+            // 中英切换后符号键要跟着变：英文模式强制英文半角符号（¥→$、《》→<>、“”→""）
+            mSoftKeyboardView.rebuildKeys();
         }
         refreshAllBars();
     }
 
     void togglePunctuationMode() {
         mChinesePunctuation = !mChinesePunctuation;
+        // 全角/半角同时切换符号键：¥ ↔ $、<> ↔ 《》、引号 ↔ 中文引号…，键帽要重画
+        if (mSoftKeyboardView != null) {
+            mSoftKeyboardView.rebuildKeys();
+        }
         refreshAllBars();
         showTransientHint(mChinesePunctuation
                 ? "标点：全角中文 。，、？"
                 : "标点：半角英文 .,?");
+    }
+
+    /** 符号键在当前全角/半角状态下的键帽文字（¥/$、《》/<>、中文引号…） */
+    String symbolKeyLabel(char ascii) {
+        boolean full = mIsChineseMode && mChinesePunctuation;
+        switch (ascii) {
+            case '¥': return full ? "¥" : "$";
+            case '<': return full ? "《" : "<";
+            case '>': return full ? "》" : ">";
+            case '"': return full ? "“ ”" : "\"";
+            case '\'': return full ? "‘ ’" : "'";
+            case ',': return full ? "，" : ",";
+            case '.': return full ? "。" : ".";
+            case '?': return full ? "？" : "?";
+            case '!': return full ? "！" : "!";
+            case ':': return full ? "：" : ":";
+            case ';': return full ? "；" : ";";
+            case '(': return full ? "（" : "(";
+            case ')': return full ? "）" : ")";
+            case '\\': return full ? "、" : "\\";
+            case '^': return full ? "……" : "^";
+            case '_': return full ? "——" : "_";
+            case '~': return full ? "～" : "~";
+            default: return String.valueOf(ascii);
+        }
+    }
+
+    /** 符号键真正上屏的字符：货币符号跟随全角/半角切换，其余走既有标点转换 */
+    private String symbolOutputFor(char ch) {
+        if (ch == '¥') {
+            return (mIsChineseMode && mChinesePunctuation) ? "¥" : "$";
+        }
+        return convertPunctuationIfNeeded(ch);
     }
 
     /** 中文方案切换：微软双拼 ↔ 全拼（会被记住，下次唤出仍然生效） */
@@ -1640,6 +1715,11 @@ public class SogouImeService extends InputMethodService {
     }
 
     void handleSymbolInput(char asciiSymbol) {
+        // 成对符号（引号/括号/书名号）走 IDE 式补全，和蓝牙键盘同一套逻辑：
+        // 左半边自动补右半边、光标停在中间；后面已经是右半边就只挪光标
+        if (isPairedSymbol(asciiSymbol) && handlePairedSymbol(asciiSymbol)) {
+            return;
+        }
         if (mComposing.length() > 0) {
             if (mIsChineseMode && !mAllCandidates.isEmpty()) {
                 Candidate top = !mCurrentPageCandidates.isEmpty()
@@ -1664,7 +1744,7 @@ public class SogouImeService extends InputMethodService {
         }
         mAutoSpacePending = false;
 
-        String output = convertPunctuationIfNeeded(asciiSymbol);
+        String output = symbolOutputFor(asciiSymbol);
         commitTextDirect(output);
     }
 
