@@ -92,6 +92,11 @@ final class ImeEngine {
 
     /** 用户主动删掉的词（编码 \u0001 词），持久化后不再出现在候选里 */
     private final LinkedHashSet<String> mBlockedWords = new LinkedHashSet<>();
+    /**
+     * 屏蔽词的「词面」集合。屏蔽是词级的：删掉「你」以后，不管用户用哪个编码
+     * （ni / n / 全拼 / 双拼）都不该再看到它，否则换个打法它就又冒出来了。
+     */
+    private final java.util.HashSet<String> mBlockedTexts = new java.util.HashSet<>();
 
     /** 英文词库（统一小写） */
     private final List<EnEntry> mEnWords = new ArrayList<>();
@@ -1246,6 +1251,68 @@ final class ImeEngine {
         return !sp.tail.isEmpty() && chars == syl + 1;
     }
 
+    /**
+     * 内置词库里是否已经有这个词：同一个编码本来就能直接打出它时，就不该再往用户词库写一份。
+     * 否则用户每选一次常用词都会被当成「新词」学一遍，用户词库里全是内置已有的词，
+     * 还会把它们顶到候选最前面。
+     */
+    boolean isBuiltinWord(String code, String text) {
+        if (code == null || code.isEmpty() || text == null || text.isEmpty()) {
+            return false;
+        }
+        int chars = text.codePointCount(0, text.length());
+        if (chars < 2) {
+            return false;
+        }
+        ensureLoaded();
+        String raw = code.toLowerCase(Locale.ROOT);
+        try {
+            // 双拼：字数 == 双键对数时，还原成完整拼音串再查词表
+            int pairs = raw.length() / 2;
+            if (pairs == chars) {
+                List<List<String>> posPinyins = new ArrayList<>(pairs);
+                for (int i = 0; i < pairs; i++) {
+                    posPinyins.add(decodePair(raw.charAt(i * 2), raw.charAt(i * 2 + 1)));
+                }
+                for (String key : expandPinyinKeys(posPinyins, 0, pairs)) {
+                    if (wordListContains(mPinyinWords.get(key), text)) {
+                        return true;
+                    }
+                }
+            }
+            // 全拼：切出的音节数与字数一致时查词表
+            if (mValidPinyins != null && !mValidPinyins.isEmpty()) {
+                FullSplit sp = splitFullPinyin(raw);
+                if (sp.tail.isEmpty() && sp.syllables.size() == chars) {
+                    StringBuilder key = new StringBuilder();
+                    for (String syl : sp.syllables) {
+                        if (key.length() > 0) {
+                            key.append((char) 39); // 单引号分隔音节
+                        }
+                        key.append(syl);
+                    }
+                    if (wordListContains(mPinyinWords.get(key.toString()), text)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
+    }
+
+    private static boolean wordListContains(List<WordEntry> list, String word) {
+        if (list == null) {
+            return false;
+        }
+        for (WordEntry w : list) {
+            if (w != null && word.equals(w.word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void learnChinesePhrase(String shuangpinCode, String text) {
         if (shuangpinCode == null || shuangpinCode.isEmpty() || text == null || text.isEmpty()) {
             return;
@@ -1270,6 +1337,10 @@ final class ImeEngine {
         }
         // 用户删过的词不许再被学习回来
         if (isBlockedWord(code, text)) {
+            return;
+        }
+        // 内置词库里本来就有的词不进用户词库
+        if (isBuiltinWord(code, text)) {
             return;
         }
         LinkedHashMap<String, Integer> map = mUserLearned.get(code);
@@ -1324,6 +1395,9 @@ final class ImeEngine {
             return false;
         }
         boolean removed = mBlockedWords.remove(blockKey(code, text));
+        if (removed) {
+            rebuildBlockedTexts();
+        }
         if (removed && mLearningListener != null) {
             mLearningListener.onBlockedWordRemoved(code, text);
         }
@@ -1336,6 +1410,18 @@ final class ImeEngine {
 
     void clearBlockedWordMemory() {
         mBlockedWords.clear();
+        mBlockedTexts.clear();
+    }
+
+    /** 由「编码\u0001词」集合重建词面集合（解除屏蔽、裁剪容量后调用） */
+    private void rebuildBlockedTexts() {
+        mBlockedTexts.clear();
+        for (String k : mBlockedWords) {
+            int sep = k.indexOf('\u0001');
+            if (sep >= 0 && sep + 1 < k.length()) {
+                mBlockedTexts.add(k.substring(sep + 1));
+            }
+        }
     }
 
     /** 启动时从 settings.db 整表装载用户词 */
@@ -1359,6 +1445,13 @@ final class ImeEngine {
             if (it.word.codePointCount(0, it.word.length()) < 2) {
                 continue;
             }
+            // 内置词库里本来就能打出来的词：历史版本误学进来的，顺手从库里清掉
+            if (isBuiltinWord(it.code, it.word)) {
+                if (mLearningListener != null) {
+                    mLearningListener.onUserWordRemoved(it.code, it.word);
+                }
+                continue;
+            }
             LinkedHashMap<String, Integer> map = mUserLearned.get(it.code);
             if (map == null) {
                 map = new LinkedHashMap<>();
@@ -1374,9 +1467,10 @@ final class ImeEngine {
             return;
         }
         for (SettingsDb.Item it : items) {
-            if (it != null && it.code != null && it.word != null
-                    && !it.code.isEmpty() && !it.word.isEmpty()) {
-                mBlockedWords.add(blockKey(it.code, it.word));
+            if (it != null && it.word != null && !it.word.isEmpty()) {
+                // 编码可以为空：屏蔽是词级生效的
+                mBlockedWords.add(blockKey(it.code == null ? "" : it.code, it.word));
+                mBlockedTexts.add(it.word);
             }
         }
     }
@@ -1388,10 +1482,14 @@ final class ImeEngine {
     }
 
     boolean isBlockedWord(String code, String text) {
-        if (code == null || text == null || code.isEmpty() || text.isEmpty()) {
+        if (text == null || text.isEmpty()) {
             return false;
         }
-        return mBlockedWords.contains(blockKey(code, text));
+        // 词级判定：同一个词在任何编码下都算被屏蔽（否则换了打法又出现，用户会认为没生效）
+        if (mBlockedTexts.contains(text)) {
+            return true;
+        }
+        return code != null && !code.isEmpty() && mBlockedWords.contains(blockKey(code, text));
     }
 
     /** 用户在候选窗里删掉的词：从用户词库剔除，并记住不再出现（也不会被再次学习回来） */
@@ -1400,6 +1498,7 @@ final class ImeEngine {
             return;
         }
         mBlockedWords.add(blockKey(code, text));
+        mBlockedTexts.add(text);
         LinkedHashMap<String, Integer> map = mUserLearned.get(code);
         if (map != null) {
             map.remove(text);
@@ -1414,6 +1513,10 @@ final class ImeEngine {
             java.util.Iterator<String> it = mBlockedWords.iterator();
             it.next();
             it.remove();
+        }
+        if (mBlockedWords.size() > 500) {
+            // 兜底：裁剪后词面集合重新对齐
+            rebuildBlockedTexts();
         }
     }
 

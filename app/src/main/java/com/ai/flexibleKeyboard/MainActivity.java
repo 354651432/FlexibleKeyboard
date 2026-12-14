@@ -471,6 +471,13 @@ public class MainActivity extends Activity {
         shortcuts.setPadding(0, actDp(8), 0, 0);
         keymapCard.addView(shortcuts);
 
+        TextView quick = new TextView(this);
+        quick.setText("快捷输入：双拼键串 riqi 日期 · uijm 时间 · x;qi 星期 · jntm/zotm/m;tm 今天/昨天/明天（格式见「快捷输入」）");
+        quick.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        quick.setTextColor(COLOR_TEXT_DARK);
+        quick.setPadding(0, actDp(8), 0, 0);
+        keymapCard.addView(quick);
+
         newSection(root, "键位与快捷键", false).addView(keymapCard, cardLayoutParams());
 
         // 输入法状态（默认值存 SQLite，App 里直接配）
@@ -478,9 +485,11 @@ public class MainActivity extends Activity {
         // 用户自定义词 / 屏蔽词 的可视化编辑
         addWordsCard(newSection(root, "用户词库", false), false);
         addWordsCard(newSection(root, "屏蔽词", false), true);
+        addQuickInputCard(newSection(root, "快捷输入", false));
 
         applySectionOrder(root, new String[]{
-                "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试", "键位与快捷键"});
+                "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试",
+                "键位与快捷键", "快捷输入"});
         buildNavItems();
         showSection(0);
         // 竖屏默认收起左栏，横屏默认并排展开
@@ -488,6 +497,9 @@ public class MainActivity extends Activity {
         applyPaneLayout();
 
         setContentView(mShell);
+        // 根容器自己吃焦点：否则第一个 EditText（搜索框）会默认获得焦点，一进页面键盘就弹出来
+        mShell.setFocusableInTouchMode(true);
+        mShell.requestFocus();
         refreshImeStatus();
         refreshDrawerStatus();
         updateNavSummaries();
@@ -639,6 +651,9 @@ public class MainActivity extends Activity {
                 summary = userCount + " 条";
             } else if ("屏蔽词".equals(title)) {
                 summary = blockedCount + " 条";
+            } else if ("快捷输入".equals(title)) {
+                summary = QuickInput.textFor(QuickInput.KIND_DATE, db.getInt(SettingsDb.K_QUICK_DATE),
+                        db.getInt(SettingsDb.K_QUICK_TIME), db.getInt(SettingsDb.K_QUICK_WEEK));
             }
             mNavValues.get(i).setText(summary);
         }
@@ -732,6 +747,20 @@ public class MainActivity extends Activity {
         if (index < 0 || index >= mSections.size()) {
             return;
         }
+        // 切分类时无条件收键盘：设置页里除了输入框都没有光标，
+        // 键盘留着会挡住内容、候选窗还会飘在新页面上
+        View focus = getCurrentFocus();
+        if (focus != null) {
+            focus.clearFocus();
+        }
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            View tokenView = focus != null ? focus : getWindow().getDecorView();
+            imm.hideSoftInputFromWindow(tokenView.getWindowToken(), 0);
+        }
+        if (mShell != null) {
+            mShell.requestFocus();
+        }
         mCurrentSection = index;
         for (int i = 0; i < mSections.size(); i++) {
             mSections.get(i).setVisibility(i == index ? View.VISIBLE : View.GONE);
@@ -783,6 +812,32 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+            View focused = getCurrentFocus();
+            if (focused instanceof EditText) {
+                int[] loc = new int[2];
+                focused.getLocationOnScreen(loc);
+                boolean inside = ev.getRawX() >= loc[0] && ev.getRawX() <= loc[0] + focused.getWidth()
+                        && ev.getRawY() >= loc[1] && ev.getRawY() <= loc[1] + focused.getHeight();
+                if (!inside) {
+                    // 点在输入框外：没有光标的地方不要键盘
+                    focused.clearFocus();
+                    InputMethodManager imm =
+                            (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if (imm != null) {
+                        imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+                    }
+                    if (mShell != null) {
+                        mShell.requestFocus();
+                    }
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         refreshImeStatus();
@@ -790,6 +845,7 @@ public class MainActivity extends Activity {
         // 从输入法里学词/删词回来，列表要跟着变
         refreshWords(false);
         refreshWords(true);
+        updateNavSummaries();
     }
 
     private void refreshImeStatus() {
@@ -976,6 +1032,8 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------- 输入法状态（SQLite）
 
     private SettingsDb mStateDb;
+    /** 快捷输入三行按钮的刷新器（改格式时一起刷新，保证显示的都是当前真实值） */
+    private final List<Runnable> mQuickRefreshers = new ArrayList<>();
     private LinearLayout mUserWordsBox;
     private LinearLayout mBlockedWordsBox;
     private TextView mUserWordsStatus;
@@ -1040,6 +1098,68 @@ public class MainActivity extends Activity {
         card.addView(row);
     }
 
+    /** 快捷输入：编码触发的日期/时间/星期，输出格式在这里配 */
+    private void addQuickInputCard(LinearLayout root) {
+        LinearLayout card = createCard();
+        card.addView(createSectionTitle("快捷输入（每项只给 1 条候选）"));
+
+        TextView hint = new TextView(this);
+        hint.setText("中文模式敲完编码，第 1 条候选就是当前值，选中直接上屏（不进用户词库、不调频）。\n"
+                + "右边显示的就是按该格式渲染的当前值，点一下换下一种格式。\n"
+                + "双拼键串：riqi 日期 · uijm 时间 · x;qi 星期 · jntm 今天 · zotm 昨天 · m;tm 明天\n"
+                + "全拼模式：直接打 riqi / shijian / xingqi / jintian / zuotian / mingtian");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setTextColor(COLOR_TEXT_MUTED);
+        hint.setPadding(0, actDp(4), 0, actDp(6));
+        card.addView(hint);
+
+        addCycleRow(card, SettingsDb.K_QUICK_DATE, "日期", QuickInput.KIND_DATE);
+        addCycleRow(card, SettingsDb.K_QUICK_TIME, "时间", QuickInput.KIND_TIME);
+        addCycleRow(card, SettingsDb.K_QUICK_WEEK, "星期", QuickInput.KIND_WEEK);
+
+        root.addView(card, cardLayoutParams());
+    }
+
+    /** 一行多选一：按钮上直接显示按当前格式渲染的真实值，点一下换下一种格式 */
+    private void addCycleRow(LinearLayout card, final String key, String label, final int kind) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, actDp(5), 0, actDp(5));
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        name.setTextColor(COLOR_TEXT_DARK);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button btn = createActionButton("", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        btn.setMinWidth(actDp(110));
+        // 真实值：日期/时间/星期都按各自当前格式渲染，改任一行就把三行一起刷新
+        final Runnable refresh = () -> btn.setText(QuickInput.textFor(kind,
+                stateDb().getInt(SettingsDb.K_QUICK_DATE),
+                stateDb().getInt(SettingsDb.K_QUICK_TIME),
+                stateDb().getInt(SettingsDb.K_QUICK_WEEK)));
+        mQuickRefreshers.add(refresh);
+        refresh.run();
+
+        btn.setOnClickListener(v -> {
+            int cur = stateDb().getInt(key);
+            int count = Math.max(1, QuickInput.formatCount(kind));
+            if (cur < 0 || cur >= count) {
+                cur = 0;
+            }
+            stateDb().set(key, String.valueOf((cur + 1) % count));
+            for (Runnable r : mQuickRefreshers) {
+                r.run();
+            }
+            updateNavSummaries();
+        });
+        row.addView(btn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(row);
+    }
+
     private GradientDrawable roundedBg(int color) {
         GradientDrawable gd = new GradientDrawable();
         gd.setColor(color);
@@ -1094,6 +1214,7 @@ public class MainActivity extends Activity {
         clearBtn.setOnClickListener(v -> {
             if (blocked) {
                 stateDb().clearBlockedWords();
+                FlexibleKeyboardInputMethodService.notifyLexiconChanged();
             } else {
                 stateDb().clearUserWords();
             }
@@ -1132,6 +1253,7 @@ public class MainActivity extends Activity {
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             empty.setTextColor(COLOR_TEXT_MUTED);
             box.addView(empty);
+            updateNavSummaries();
             return;
         }
         for (final SettingsDb.Item it : items) {
@@ -1141,16 +1263,26 @@ public class MainActivity extends Activity {
             row.setPadding(0, actDp(3), 0, actDp(3));
 
             TextView tv = new TextView(this);
-            tv.setText(it.code + "  →  " + it.word);
+            boolean noCode = it.code == null || it.code.isEmpty();
+            tv.setText(noCode ? it.word : (it.code + "  →  " + it.word));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             tv.setTextColor(COLOR_TEXT_DARK);
             row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button edit = createActionButton("编辑", 0xFFE2E8F0, COLOR_TEXT_DARK);
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            edit.setOnClickListener(v -> showEditWordDialog(blocked, it));
+            LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            editLp.rightMargin = actDp(6);
+            row.addView(edit, editLp);
 
             Button del = createActionButton(blocked ? "解除" : "删除", 0xFFE2E8F0, COLOR_TEXT_DARK);
             del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             del.setOnClickListener(v -> {
                 if (blocked) {
                     stateDb().deleteBlockedWordNow(it.code, it.word);
+                    FlexibleKeyboardInputMethodService.notifyLexiconChanged();
                 } else {
                     stateDb().deleteUserWordNow(it.code, it.word);
                 }
@@ -1160,6 +1292,49 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             box.addView(row);
         }
+        // 左侧导航的「n 条」跟着一起变
+        updateNavSummaries();
+    }
+
+    /** 编辑一条已有词条：改编码 / 改词，保存时先删旧记录再写新记录 */
+    private void showEditWordDialog(final boolean blocked, final SettingsDb.Item item) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(actDp(16), actDp(8), actDp(16), 0);
+
+        final EditText codeInput = new EditText(this);
+        codeInput.setHint(blocked ? "编码（可留空）" : "编码（双拼/全拼）");
+        codeInput.setText(item.code == null ? "" : item.code);
+        codeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(codeInput);
+
+        final EditText wordInput = new EditText(this);
+        wordInput.setHint(blocked ? "要屏蔽的词" : "词");
+        wordInput.setText(item.word == null ? "" : item.word);
+        wordInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(wordInput);
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(blocked ? "编辑屏蔽词" : "编辑用户词")
+                .setView(box)
+                .setPositiveButton("保存", (d, w) -> {
+                    String code = codeInput.getText().toString().trim();
+                    String word = wordInput.getText().toString().trim();
+                    if (word.isEmpty() || (!blocked && code.isEmpty())) {
+                        return;
+                    }
+                    if (blocked) {
+                        stateDb().deleteBlockedWordNow(item.code, item.word);
+                        stateDb().putBlockedWordNow(code, word);
+                        FlexibleKeyboardInputMethodService.notifyLexiconChanged();
+                    } else {
+                        stateDb().deleteUserWordNow(item.code, item.word);
+                        stateDb().putUserWordNow(code, word, 10);
+                    }
+                    refreshWords(blocked);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void showAddWordDialog(final boolean blocked) {
@@ -1168,12 +1343,12 @@ public class MainActivity extends Activity {
         box.setPadding(actDp(16), actDp(8), actDp(16), 0);
 
         final EditText codeInput = new EditText(this);
-        codeInput.setHint(blocked ? "编码（如 ni）" : "编码（双拼/全拼，如 jntm）");
+        codeInput.setHint(blocked ? "编码（可留空，屏蔽对所有编码生效）" : "编码（双拼/全拼，如 jntm）");
         codeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         box.addView(codeInput);
 
         final EditText wordInput = new EditText(this);
-        wordInput.setHint(blocked ? "要屏蔽的词（如 拟）" : "词（至少 2 个字）");
+        wordInput.setHint(blocked ? "要屏蔽的词（如 你）" : "词（至少 2 个字）");
         wordInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         box.addView(wordInput);
 
@@ -1183,11 +1358,12 @@ public class MainActivity extends Activity {
                 .setPositiveButton("保存", (d, w) -> {
                     String code = codeInput.getText().toString().trim();
                     String word = wordInput.getText().toString().trim();
-                    if (code.isEmpty() || word.isEmpty()) {
+                    if (word.isEmpty() || (!blocked && code.isEmpty())) {
                         return;
                     }
                     if (blocked) {
                         stateDb().putBlockedWordNow(code, word);
+                        FlexibleKeyboardInputMethodService.notifyLexiconChanged();
                     } else {
                         stateDb().putUserWordNow(code, word, 10);
                     }

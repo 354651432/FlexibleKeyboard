@@ -260,6 +260,36 @@ final class PickHistoryDb extends SQLiteOpenHelper {
     }
 
     /** 清空所有调频记录（设置页/调试用）。 */
+    /** 忘掉某条调频记录：词被删除/屏蔽后，别再靠历史权重把它顶回候选前面 */
+    void forget(final String code, final String word) {
+        if (word == null || word.isEmpty()) {
+            return;
+        }
+        synchronized (mCache) {
+            if (code != null && !code.isEmpty()) {
+                Map<String, Rec> m = mCache.get(code);
+                if (m != null) {
+                    m.remove(word);
+                }
+            } else {
+                for (Map<String, Rec> m : mCache.values()) {
+                    m.remove(word);
+                }
+            }
+        }
+        mWriter.execute(() -> {
+            try {
+                if (code != null && !code.isEmpty()) {
+                    db().delete(TABLE, "code=? AND word=?", new String[]{code, word});
+                } else {
+                    db().delete(TABLE, "word=?", new String[]{word});
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "清除调频失败", e);
+            }
+        });
+    }
+
     void clearAll() {
         synchronized (mCache) {
             mCache.clear();

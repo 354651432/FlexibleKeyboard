@@ -34,7 +34,7 @@ final class SettingsDb extends SQLiteOpenHelper {
 
     private static final String TAG = "SettingsDb";
     private static final String DB_NAME = "settings.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 4;
 
     private static final String T_SETTINGS = "settings";
     private static final String T_USER_WORDS = "user_words";
@@ -53,6 +53,12 @@ final class SettingsDb extends SQLiteOpenHelper {
     static final String K_DEFAULT_CHINESE = "default_chinese_mode";
     /** 虚拟键盘按键特效 */
     static final String K_KEY_EFFECTS = "key_effects";
+    /** 快捷输入：日期格式（索引见 QuickInput.DATE_FORMATS） */
+    static final String K_QUICK_DATE = "quick_date_format";
+    /** 快捷输入：时间格式 */
+    static final String K_QUICK_TIME = "quick_time_format";
+    /** 快捷输入：星期格式 */
+    static final String K_QUICK_WEEK = "quick_week_format";
 
     /** 所有状态的默认值（顺序即设置页展示顺序） */
     static final Map<String, String> DEFAULTS;
@@ -65,6 +71,10 @@ final class SettingsDb extends SQLiteOpenHelper {
         m.put(K_CHINESE_PUNCTUATION, "1");
         m.put(K_DEFAULT_CHINESE, "1");
         m.put(K_KEY_EFFECTS, "1");
+        // 默认中文日期格式 yyyy年M月d日；时间默认 24 小时制 HH:mm；星期默认 星期一
+        m.put(K_QUICK_DATE, "2");
+        m.put(K_QUICK_TIME, "4");
+        m.put(K_QUICK_WEEK, "0");
         DEFAULTS = Collections.unmodifiableMap(m);
     }
 
@@ -141,8 +151,45 @@ final class SettingsDb extends SQLiteOpenHelper {
                     + "code TEXT NOT NULL, word TEXT NOT NULL,"
                     + "updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(code, word))");
             seedDefaults(db);
+            if (oldVersion < 4) {
+                purgeQuickBlockedRows(db);
+            }
+            if (oldVersion < 3) {
+                // v3 起时间默认用「12点52分」这种写法：只迁移仍停在旧默认 HH:mm(0) 的记录
+                db.execSQL("UPDATE " + T_SETTINGS + " SET value='4'"
+                        + " WHERE key=? AND value='0'", new Object[]{K_QUICK_TIME});
+            }
+            if (oldVersion < 2) {
+                // v1 的日期格式默认是 yyyy-MM-dd(0)，v2 起改为中文格式(2)：
+                // 只迁移仍在旧默认值上的记录，用户自己挑过的不动
+                db.execSQL("UPDATE " + T_SETTINGS + " SET value='2'"
+                        + " WHERE key=? AND value='0'", new Object[]{K_QUICK_DATE});
+            }
         } catch (Exception e) {
             Log.w(TAG, "onUpgrade 补表失败", e);
+        }
+    }
+
+    /**
+     * 快捷输入（日期/时间/星期）是动态候选，不该出现在屏蔽词里。
+     * 老版本删过它们时会写进 blocked_words，这里把触发编码下的历史脏数据清掉。
+     */
+    private static void purgeQuickBlockedRows(SQLiteDatabase db) {
+        try {
+            String[] codes = {"riqi", "shijian", "xingqi", "jintian", "zuotian", "mingtian",
+                    "uijm", "x;qi", "jntm", "zotm", "m;tm"};
+            StringBuilder in = new StringBuilder();
+            for (int i = 0; i < codes.length; i++) {
+                if (i > 0) {
+                    in.append(',');
+                }
+                in.append('?');
+            }
+            Object[] args = new Object[codes.length];
+            System.arraycopy(codes, 0, args, 0, codes.length);
+            db.execSQL("DELETE FROM " + T_BLOCKED + " WHERE code IN (" + in + ")", args);
+        } catch (Exception e) {
+            Log.w(TAG, "清理快捷输入屏蔽记录失败", e);
         }
     }
 

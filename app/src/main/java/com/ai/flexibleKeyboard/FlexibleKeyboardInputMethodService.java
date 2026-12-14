@@ -211,6 +211,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     @Override
     public void onCreate() {
         super.onCreate();
+        sInstance = this;
         mPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         mSettings = SettingsDb.get(this);
         mEngine.attach(this);
@@ -279,6 +280,28 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (reloadWords) {
             reloadLexiconFromDb();
         }
+    }
+
+    /** 运行中的输入法实例（设置页改词表后要即时同步给它） */
+    private static FlexibleKeyboardInputMethodService sInstance;
+
+    /**
+     * 设置页增删了用户词 / 屏蔽词后调用：让正在运行的输入法立刻重装内存词表，
+     * 不必等用户把键盘收起来再唤出。
+     */
+    static void notifyLexiconChanged() {
+        final FlexibleKeyboardInputMethodService svc = sInstance;
+        if (svc == null) {
+            return;
+        }
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.post(() -> {
+            try {
+                svc.reloadLexiconFromDb();
+                svc.refreshAllBars();
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     /** 设置页可能增删了用户词/屏蔽词：重新装一遍内存词表（几百条，开销可忽略） */
@@ -438,11 +461,36 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         refreshHardwareKeyboardStatus();
         // 始终允许显示 InputView 容器（蓝牙键盘时通过隐藏 mSoftKeyboardView 来只展示状态栏+候选栏），
         // 避免部分 Android 机型/ROM 在返回 false 时完全不弹出 CandidatesView 导致候选框不可见。
-        return true;
+        // 但没有任何可编辑目标时不该弹：type == TYPE_NULL / 无输入类别 / 无 InputConnection。
+        return hasEditableTarget();
     }
 
     @Override
     public boolean onShowInputRequested(int flags, boolean configChange) {
+        // 有些 app 会对不可编辑的容器显式 showSoftInput，这里同样拦掉
+        return hasEditableTarget();
+    }
+
+    /**
+     * 当前编辑器是否真的有地方可以输入（有字符光标）。
+     * 只拦「确定不可编辑」的情况，不认识的目标一律放行，避免某些 ROM 上报异常时键盘彻底不弹。
+     */
+    private boolean hasEditableTarget() {
+        EditorInfo ei = getCurrentInputEditorInfo();
+        if (ei == null) {
+            return true;
+        }
+        if (ei.inputType == InputType.TYPE_NULL) {
+            return false;
+        }
+        int cls = ei.inputType & InputType.TYPE_MASK_CLASS;
+        if (cls == 0) {
+            return false;
+        }
+        // initialSelStart/End 都为负：编辑器明确表示没有光标（只读区域、占位文本等）
+        if (ei.initialSelStart < 0 && ei.initialSelEnd < 0) {
+            return false;
+        }
         return true;
     }
 
@@ -559,6 +607,21 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     }
 
     @Override
+    public void onUnbindInput() {
+        super.onUnbindInput();
+        // 输入框没了（切换页面 / 输入框被 GONE / 焦点转移）：编码与候选窗都不该再挂着
+        mHasValidCursorAnchor = false;
+        dismissCursorPopup();
+    }
+
+    @Override
+    public void onWindowHidden() {
+        super.onWindowHidden();
+        dismissCursorPopup();
+        dismissEmojiPicker();
+    }
+
+    @Override
     public void onFinishInputView(boolean finishingInput) {
         super.onFinishInputView(finishingInput);
         dismissCursorPopup();
@@ -568,6 +631,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     @Override
     public void onDestroy() {
+        if (sInstance == this) {
+            sInstance = null;
+        }
         unregisterInputDeviceMonitor();
         // 掐掉所有挂起的 UI/键盘回调，避免 Service 销毁后仍被 Handler 持有
         mAltHandler.removeCallbacks(mAltCommitTask);
@@ -593,6 +659,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         int flags = cursorAnchorInfo.getInsertionMarkerFlags();
         boolean visible = (flags == 0) || ((flags & CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION) != 0);
         if (!visible || Float.isNaN(localX) || Float.isNaN(localBottom)) {
+            // 光标已不可见（输入框失焦 / 滚出可视区 / 选择框消失）：候选窗跟着收起
+            mHasValidCursorAnchor = false;
+            dismissCursorPopup();
             return;
         }
         float[] pts = new float[]{
@@ -631,6 +700,15 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                                   int newSelStart, int newSelEnd,
                                   int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+        if (newSelStart < 0 || newSelEnd < 0) {
+            // 没有光标了（输入框被移除/失焦/只读）：候选窗和键盘都收起
+            mHasValidCursorAnchor = false;
+            dismissCursorPopup();
+            if (isInputViewShown()) {
+                requestHideSelf(0);
+            }
+            return;
+        }
         if (mComposing.length() > 0 && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
             if (candidatesStart != -1 && candidatesEnd != -1) {
                 mComposing.setLength(0);
@@ -1756,6 +1834,12 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (cand == null || code.isEmpty()) {
             return;
         }
+        if (cand.isQuick) {
+            // 快捷输入是按当前时间算出来的动态候选，没有词条可删，也不该被屏蔽
+            clearPendingDelete();
+            showTransientHint("快捷输入不支持删除");
+            return;
+        }
         String text = cand.text;
         long now = android.os.SystemClock.uptimeMillis();
         boolean confirming = mPendingDeleteText != null
@@ -1771,16 +1855,14 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return;
         }
         clearPendingDelete();
-        // 用户自定义词（自己学出来的）：Shift+Backspace 只是从用户词库删掉，不做屏蔽；
-        // 内置词库里的词才写屏蔽，避免删掉后又被重新学回来
+        // 无论这个词来自用户词库还是内置词库，都必须真正屏蔽：
+        // 只删用户词条目的话，内置词库里的同一个字还会照样出现在候选里，
+        // 用户就会觉得「删了根本没用」。blockWord 内部同时会把用户词条目剔除。
         boolean userWord = mEngine.isUserWord(code, text);
-        if (userWord) {
-            mEngine.removeUserWord(code, text);
-            showTransientHint("已从用户词库删除「" + text + "」");
-        } else {
-            mEngine.blockWord(code, text);
-            showTransientHint("已屏蔽「" + text + "」");
-        }
+        mEngine.blockWord(code, text);
+        // 历史调频也要清掉，否则它靠「用得多的词优先」又被顶回来
+        PickHistoryDb.get(this).forget(code, text);
+        showTransientHint(userWord ? "已删除「" + text + "」" : "已屏蔽「" + text + "」");
         mBarSel = 0;
         mExpandedSel = 0;
         recomputeCandidates();
@@ -2309,12 +2391,25 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return;
         }
         if (mIsChineseMode) {
+            // 快捷输入（riqi/shijian/xingqi/jintian/zuotian/mingtian 的全拼或双拼键串）：
+            // 只给 1 条当前值，格式取自设置页
+            int quickKind = QuickInput.kindOf(query);
+            if (quickKind != QuickInput.KIND_NONE) {
+                int dateFmt = mSettings == null ? 0 : mSettings.getInt(SettingsDb.K_QUICK_DATE);
+                int timeFmt = mSettings == null ? 0 : mSettings.getInt(SettingsDb.K_QUICK_TIME);
+                int weekFmt = mSettings == null ? 0 : mSettings.getInt(SettingsDb.K_QUICK_WEEK);
+                String quickText = QuickInput.textFor(quickKind, dateFmt, timeFmt, weekFmt);
+                if (!quickText.isEmpty()) {
+                    mAllCandidates.add(Candidate.quick(quickText, query.length()));
+                }
+            }
             mAllCandidates.addAll(mEngine.queryChineseShuangpin(query));
         } else if (mEnCompletion) {
             mAllCandidates.addAll(mEngine.queryEnglish(query));
         }
-        // 用户在候选窗里删掉的词不再出现
-        mAllCandidates.removeIf(c -> c == null || mEngine.isBlockedWord(consumedCodeFor(c), c.text));
+        // 用户在候选窗里删掉的词不再出现（快捷输入不经词库过滤）
+        mAllCandidates.removeIf(c -> c == null
+                || (!c.isQuick && mEngine.isBlockedWord(consumedCodeFor(c), c.text)));
         paginateCandidates();
         refreshAllBars();
     }
@@ -2324,6 +2419,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         mPageIndex = 0;
         if (mIsChineseMode && !mLastCommittedChinese.isEmpty()) {
             mAllCandidates.addAll(mEngine.queryNextChineseSuggestions(mLastCommittedChinese));
+            // 下一词推荐也要过屏蔽：否则刚删掉的词会从「联想」里又冒出来
+            mAllCandidates.removeIf(c -> c == null
+                    || (!c.isQuick && mEngine.isBlockedWord(null, c.text)));
         }
         paginateCandidates();
         refreshAllBars();
@@ -2387,6 +2485,24 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         }
         InputConnection ic = getCurrentInputConnection();
         if (mIsChineseMode) {
+            if (cand.isQuick) {
+                // 快捷输入：直接上屏当前值，不进用户词库、不参与调频
+                if (ic != null) {
+                    ic.commitText(cand.text, 1);
+                    ic.finishComposingText();
+                }
+                mComposing.setLength(0);
+                mAllCandidates.clear();
+                mCurrentPageCandidates.clear();
+                mPageIndex = 0;
+                mShowCandidateExpanded = false;
+                mExpandedSel = -1;
+                mBarSel = 0;
+                mLastCommittedChinese = "";
+                mAutoSpacePending = false;
+                refreshAllBars();
+                return;
+            }
             if (ic != null) {
                 ic.commitText(cand.text, 1);
             }
@@ -2518,7 +2634,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     }
 
     private boolean canUseCursorPopup() {
-        return mFollowCursorEnabled && mHasValidCursorAnchor;
+        // 输入法窗口已经不在前台（键盘收起 / 切到别的输入法）时不再弹候选窗
+        return mFollowCursorEnabled && mHasValidCursorAnchor && isInputViewShown();
     }
 
     /** 候选窗最大宽度：屏幕宽度的 90%（按内容自适应，内容更长时才截到这里） */
