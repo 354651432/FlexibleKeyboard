@@ -938,7 +938,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 // Ctrl+Backspace 不删词库里的词：中文与普通退格一致（先删编码再删字符）；
                 // 英文只把当前这一整个英文词从编辑器里删掉，同样不动候选词库
                 if (mIsChineseMode) {
-                    deletePlainBackspace();
+                    // 中文：有编码先清空编码（候选框收起），没有编码就删光标前已上屏的整词；
+                    // 注意：不删候选词库条目（那是 Shift+Backspace 的事）
+                    deleteWholeWordKeepDict();
                 } else {
                     deleteEnglishWordByCtrl();
                 }
@@ -960,7 +962,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                     mHwAltCodeBuf.setLength(0);
                     mAltHandler.removeCallbacks(mAltCommitTask);
                 }
-                deletePlainBackspace();
+                deleteWholeWordKeepDict();
                 swallow(keyCode);
                 return true;
             }
@@ -1601,6 +1603,38 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             mLastCommittedChinese = "";
             recomputeNextWordSuggestions();
         }
+    }
+
+    /**
+     * Ctrl/Alt+Backspace：有编码先把整段编码清掉（候选框收起）；没有编码就删光标前「已上屏的一个词」。
+     * 与 Shift+Backspace 的区别：这里只删编辑器里的字，不删候选词库、不写屏蔽词。
+     */
+    private void deleteWholeWordKeepDict() {
+        clearPendingDelete();
+        InputConnection ic = getCurrentInputConnection();
+        if (mComposing.length() > 0) {
+            if (ic != null) {
+                ic.setComposingText("", 1);
+                ic.finishComposingText();
+            }
+            resetComposingState(false);
+            return;
+        }
+        if (ic == null) {
+            resetComposingState(false);
+            return;
+        }
+        CharSequence selected = ic.getSelectedText(0);
+        if (!TextUtils.isEmpty(selected)) {
+            ic.commitText("", 1);
+        } else {
+            int n = measureWordDeleteLength(ic, mLastCommittedChinese);
+            if (n > 0) {
+                ic.deleteSurroundingText(n, 0);
+            }
+        }
+        resetComposingState(false);
+        mLastCommittedChinese = "";
     }
 
     /** 普通退格：有编码先删编码，否则删光标前一个字符（成对符号一起删），不碰词库 */

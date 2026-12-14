@@ -81,7 +81,15 @@ public class MainActivity extends Activity {
     private LinearLayout mDrawer;
     private View mScrim;
     private LinearLayout mPage;
+    private LinearLayout mLeftPane;
+    private View mColDivider;
+    private LinearLayout mRightPane;
+    private TextView mMenuBtn;
+    private boolean mLeftVisible = true;
     private TextView mTitleBar;
+    private TextView mPrevBtn;
+    private TextView mNextBtn;
+    private TextView mPageIndicator;
     private LinearLayout mDrawerNavList;
     private LinearLayout mDrawerStatusBox;
     private ScrollView mContentScroll;
@@ -189,11 +197,13 @@ public class MainActivity extends Activity {
         leftPane.addView(footer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        mLeftPane = leftPane;
         mPage.addView(leftPane, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 0.34f));
 
         View colDivider = new View(this);
         colDivider.setBackgroundColor(0xFFE2E8F0);
+        mColDivider = colDivider;
         mPage.addView(colDivider, new LinearLayout.LayoutParams(
                 actDp(1), ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -202,13 +212,52 @@ public class MainActivity extends Activity {
         rightPane.setOrientation(LinearLayout.VERTICAL);
         rightPane.setBackgroundColor(0xFFF4F6FA);
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.setPadding(actDp(18), actDp(8) + statusBarH, actDp(8), actDp(6));
+
+        mMenuBtn = new TextView(this);
+        mMenuBtn.setText("☰");
+        mMenuBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
+        mMenuBtn.setGravity(Gravity.CENTER);
+        mMenuBtn.setTextColor(0xFF0F172A);
+        mMenuBtn.setOnClickListener(v -> toggleLeftPane());
+        titleRow.addView(mMenuBtn, new LinearLayout.LayoutParams(actDp(42), actDp(42)));
+
         mTitleBar = new TextView(this);
         mTitleBar.setText("设置");
         mTitleBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         mTitleBar.setTypeface(Typeface.DEFAULT_BOLD);
         mTitleBar.setTextColor(0xFF0F172A);
-        mTitleBar.setPadding(actDp(18), actDp(12) + statusBarH, actDp(18), actDp(10));
-        rightPane.addView(mTitleBar, new LinearLayout.LayoutParams(
+        mTitleBar.setPadding(actDp(4), 0, 0, 0);
+        titleRow.addView(mTitleBar, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        mPrevBtn = new TextView(this);
+        mPrevBtn.setText("‹");
+        mPrevBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        mPrevBtn.setGravity(Gravity.CENTER);
+        mPrevBtn.setTextColor(0xFF334155);
+        mPrevBtn.setOnClickListener(v -> showSection(mCurrentSection - 1));
+        titleRow.addView(mPrevBtn, new LinearLayout.LayoutParams(actDp(44), actDp(44)));
+
+        mPageIndicator = new TextView(this);
+        mPageIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        mPageIndicator.setTextColor(0xFF64748B);
+        mPageIndicator.setGravity(Gravity.CENTER);
+        mPageIndicator.setPadding(actDp(4), 0, actDp(4), 0);
+        titleRow.addView(mPageIndicator);
+
+        mNextBtn = new TextView(this);
+        mNextBtn.setText("›");
+        mNextBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+        mNextBtn.setGravity(Gravity.CENTER);
+        mNextBtn.setTextColor(0xFF334155);
+        mNextBtn.setOnClickListener(v -> showSection(mCurrentSection + 1));
+        titleRow.addView(mNextBtn, new LinearLayout.LayoutParams(actDp(44), actDp(44)));
+
+        rightPane.addView(titleRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         mContentScroll = new ScrollView(this);
@@ -224,6 +273,7 @@ public class MainActivity extends Activity {
         mContentScroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        mRightPane = rightPane;
         mPage.addView(rightPane, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 0.66f));
 
@@ -433,6 +483,9 @@ public class MainActivity extends Activity {
                 "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试", "键位与快捷键"});
         buildNavItems();
         showSection(0);
+        // 竖屏默认收起左栏，横屏默认并排展开
+        mLeftVisible = !isPortrait();
+        applyPaneLayout();
 
         setContentView(mShell);
         refreshImeStatus();
@@ -522,7 +575,14 @@ public class MainActivity extends Activity {
             arrow.setPadding(actDp(8), 0, 0, 0);
             row.addView(arrow);
 
-            row.setOnClickListener(v -> showSection(index));
+            row.setOnClickListener(v -> {
+                showSection(index);
+                if (mLeftVisible && isPortrait()) {
+                    // 竖屏下左栏是整页列表，选中分类后自动回到内容页
+                    mLeftVisible = false;
+                    applyPaneLayout();
+                }
+            });
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rlp.leftMargin = actDp(8);
@@ -584,6 +644,74 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // 旋转后按方向重置左栏：竖屏收起、横屏并排展开
+        mLeftVisible = newConfig.orientation != Configuration.ORIENTATION_PORTRAIT;
+        applyPaneLayout();
+    }
+
+    private boolean isPortrait() {
+        return getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private void toggleLeftPane() {
+        mLeftVisible = !mLeftVisible;
+        applyPaneLayout();
+    }
+
+    /**
+     * 左栏布局：
+     * 横屏展开 = 左 34% + 右 66%；横屏收起 = 右栏整宽；
+     * 竖屏展开 = 左栏整页列表（右栏隐藏）；竖屏收起 = 只显示右栏。
+     */
+    private void applyPaneLayout() {
+        if (mLeftPane == null || mRightPane == null) {
+            return;
+        }
+        boolean portrait = isPortrait();
+        if (mLeftVisible) {
+            mLeftPane.setVisibility(View.VISIBLE);
+            LinearLayout.LayoutParams llp = (LinearLayout.LayoutParams) mLeftPane.getLayoutParams();
+            if (portrait) {
+                llp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                llp.weight = 0f;
+                mRightPane.setVisibility(View.GONE);
+                if (mColDivider != null) {
+                    mColDivider.setVisibility(View.GONE);
+                }
+            } else {
+                llp.width = 0;
+                llp.weight = 0.34f;
+                mRightPane.setVisibility(View.VISIBLE);
+                LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) mRightPane.getLayoutParams();
+                rlp.width = 0;
+                rlp.weight = 0.66f;
+                mRightPane.setLayoutParams(rlp);
+                if (mColDivider != null) {
+                    mColDivider.setVisibility(View.VISIBLE);
+                }
+            }
+            mLeftPane.setLayoutParams(llp);
+        } else {
+            mLeftPane.setVisibility(View.GONE);
+            if (mColDivider != null) {
+                mColDivider.setVisibility(View.GONE);
+            }
+            mRightPane.setVisibility(View.VISIBLE);
+            LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) mRightPane.getLayoutParams();
+            rlp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            rlp.weight = 0f;
+            mRightPane.setLayoutParams(rlp);
+        }
+        if (mMenuBtn != null) {
+            // 横屏展开时左栏常驻，☰ 只作为收起入口；其余情况都是展开入口
+            mMenuBtn.setVisibility(View.VISIBLE);
+        }
+    }
+
     /** 左栏搜索：按分类名过滤 */
     private void filterNav(String q) {
         String key = q == null ? "" : q.toLowerCase(Locale.ROOT);
@@ -620,6 +748,19 @@ public class MainActivity extends Activity {
         }
         if (index < mSectionTitles.size()) {
             mTitleBar.setText(mSectionTitles.get(index));
+        }
+        if (mPageIndicator != null) {
+            mPageIndicator.setText((index + 1) + " / " + mSections.size());
+        }
+        if (mPrevBtn != null) {
+            boolean can = index > 0;
+            mPrevBtn.setAlpha(can ? 1f : 0.25f);
+            mPrevBtn.setEnabled(can);
+        }
+        if (mNextBtn != null) {
+            boolean can = index < mSections.size() - 1;
+            mNextBtn.setAlpha(can ? 1f : 0.25f);
+            mNextBtn.setEnabled(can);
         }
         mContentScroll.scrollTo(0, 0);
         updateNavSummaries();
