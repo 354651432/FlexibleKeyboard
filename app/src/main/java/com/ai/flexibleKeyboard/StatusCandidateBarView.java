@@ -283,7 +283,7 @@ final class StatusCandidateBarView extends LinearLayout {
         if (softKeys) {
             mKbBadge.setTextColor(COLOR_ACCENT_GREEN);
         } else {
-            mKbBadge.setTextColor(ime.mHardwareKeyboardActive ? COLOR_TEXT_MUTED : 0xFFB0BAC8);
+            mKbBadge.setTextColor(ime.mHardwareKeyboardActive ? COLOR_TEXT_MUTED : COLOR_FADED);
         }
 
         // 中文方案徽章：只在中文模式显示；英文模式换成「补全」开关
@@ -299,7 +299,7 @@ final class StatusCandidateBarView extends LinearLayout {
             mCompletionBadge.setText("↹");
             mCompletionBadge.setTextColor(ime.mEnCompletion ? COLOR_ACCENT_GREEN : COLOR_TEXT_MUTED);
             GradientDrawable compBg = (GradientDrawable) mCompletionBadge.getBackground();
-            compBg.setColor(ime.mEnCompletion ? COLOR_PILL_BG : 0xFFDDE2EA);
+            compBg.setColor(ime.mEnCompletion ? COLOR_PILL_BG : COLOR_PILL_DIM);
         }
 
         // 当前声母/韵母状态
@@ -352,7 +352,7 @@ final class StatusCandidateBarView extends LinearLayout {
             ime.populateCandidateStrip(mCandidateStrip, 16f);
         }
 
-        mPrevBtn.setTextColor(ime.hasPrevPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
-        mNextBtn.setTextColor(ime.hasNextPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
+        mPrevBtn.setTextColor(ime.hasPrevPage() ? COLOR_ACCENT_BLUE : COLOR_FADED);
+        mNextBtn.setTextColor(ime.hasNextPage() ? COLOR_ACCENT_BLUE : COLOR_FADED);
     }
 }

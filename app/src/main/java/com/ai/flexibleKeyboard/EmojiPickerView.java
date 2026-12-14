@@ -87,9 +87,9 @@ final class EmojiPickerView extends LinearLayout {
         setPadding(dp(10), dp(8), dp(10), dp(10));
 
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
+        bg.setColor(COLOR_CARD_BG);
         bg.setCornerRadius(dp(12));
-        bg.setStroke(dp(1), 0xFFCBD5E1);
+        bg.setStroke(dp(1), COLOR_FIELD_STROKE);
         setBackground(bg);
 
         // 标题行
@@ -170,9 +170,20 @@ final class EmojiPickerView extends LinearLayout {
 
     /** 整窗按内容计算高度：标题行 + 页签 + 网格 + 上下内边距 */
     int contentHeightPx() {
+        // 直接量一遍真实布局，避免「常量估算」漏掉页签 padding / 字高，导致最后一格被裁一半
+        try {
+            int w = contentWidthPx();
+            measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            int measured = getMeasuredHeight();
+            if (measured > 0) {
+                return measured;
+            }
+        } catch (RuntimeException ignored) {
+        }
         return getPaddingTop() + getPaddingBottom()
                 + dp(26)   // 标题行
-                + dp(34)   // 页签行
+                + dp(40)   // 页签行（含上下各 6dp 内边距）
                 + gridHeightPx();
     }
 
@@ -182,10 +193,10 @@ final class EmojiPickerView extends LinearLayout {
             TextView chip = (TextView) mTabRow.getChildAt(i);
             boolean on = (i == mTabIndex);
             GradientDrawable gd = new GradientDrawable();
-            gd.setColor(on ? COLOR_ACCENT_BLUE : 0xFFF1F5F9);
+            gd.setColor(on ? COLOR_ACCENT_BLUE : COLOR_CHIP_BG);
             gd.setCornerRadius(dp(10));
             chip.setBackground(gd);
-            chip.setTextColor(on ? Color.WHITE : COLOR_TEXT_DARK);
+            chip.setTextColor(on ? COLOR_ON_ACCENT : COLOR_TEXT_DARK);
             chip.setTypeface(on ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         }
 

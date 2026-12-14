@@ -241,6 +241,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         });
         // 状态默认值全部来自 settings.db（老版本存在 prefs 里，首次启动同步迁移）
         mSettings.migrateFromPrefs(mPrefs);
+        // 深色模式：先把配色准备好，输入视图创建时直接用对的那一套
+        ImeTheme.applyMode(this, mSettings.getInt(SettingsDb.K_DARK_MODE));
         loadSettingsFromDb(false);
         // 词库较大（内置基础词库 + 社区词库 + 用户词库），放到后台线程加载，
         // 避免输入法首次唤出时界面卡住；真正敲键时 queryChineseShuangpin 内的
@@ -272,6 +274,11 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         mIsChineseMode = mSettings.getBool(SettingsDb.K_DEFAULT_CHINESE);
         mKeyEffects = mSettings.getBool(SettingsDb.K_KEY_EFFECTS);
         mEngine.setFullPinyin(mFullPinyin);
+        // 外观：设置里的选择或系统夜间开关变了，输入视图要按新配色重建一次
+        if (ImeTheme.applyMode(this, mSettings.getInt(SettingsDb.K_DARK_MODE))
+                && mInputRootView != null) {
+            rebuildInputViewForTheme();
+        }
         // 设置页改过方案/标点后键帽要重建（符号键 ¥/$、《》/<>、ing 键位都跟着变）
         if (mSoftKeyboardView != null
                 && (oldFull != mFullPinyin || oldPunct != mChinesePunctuation || oldMode != mIsChineseMode)) {
@@ -302,6 +309,49 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             } catch (Throwable ignored) {
             }
         });
+    }
+
+    /**
+     * 设置页切换了外观：立刻换配色并重建输入视图（键盘、状态栏、候选窗都是按
+     * 创建时的颜色写进画笔/背景的，只改常量不重建看不见变化）。
+     */
+    static void notifyThemeChanged() {
+        final FlexibleKeyboardInputMethodService svc = sInstance;
+        if (svc == null) {
+            return;
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    svc.applyThemeAndRebuild();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void applyThemeAndRebuild() {
+        if (mSettings != null) {
+            ImeTheme.applyMode(this, mSettings.getInt(SettingsDb.K_DARK_MODE));
+        }
+        rebuildInputViewForTheme();
+    }
+
+    /** 按当前配色重建输入视图，保留候选内容与键盘显隐状态 */
+    private void rebuildInputViewForTheme() {
+        if (mInputRootView == null) {
+            return;
+        }
+        dismissCursorPopup();
+        dismissEmojiPicker();
+        View newRoot = onCreateInputView();
+        setInputView(newRoot);
+        updateCandidateBarVisibility();
+        refreshAllBars();
+        if (mCursorPopupActive) {
+            repositionCursorPopup();
+        }
     }
 
     /** 设置页可能增删了用户词/屏蔽词：重新装一遍内存词表（几百条，开销可忽略） */
@@ -401,6 +451,12 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         boolean wasShown = isInputViewShown();
+        // 系统「深色模式」开关切换（跟随系统时）会走到这里
+        if (mSettings != null
+                && ImeTheme.applyMode(newConfig, mSettings.getInt(SettingsDb.K_DARK_MODE))
+                && mInputRootView != null) {
+            rebuildInputViewForTheme();
+        }
         refreshHardwareKeyboardStatus();
         // 旋转屏幕也会走到这里，但硬件键盘是否"真插拔"要单独判断：
         // 以前只要 mHardwareKeyboardActive 变化就清掉 mForceShowSoftKeyboard，
@@ -842,6 +898,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         int imeH = (mInputRootView != null && mInputRootView.getHeight() > 0)
                 ? mInputRootView.getHeight() : dp(200);
         int yOffset = imeH + dp(6);
+        // 高度按内容算，但不超过「键盘上方的可用高度」，否则弹窗会顶出屏幕
         int availableH = Math.max(dp(240), screenH - yOffset - dp(12));
         int h = Math.min(availableH, mEmojiPickerView.contentHeightPx());
 
@@ -991,7 +1048,12 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_COMMA) {
-                showEmojiPicker();
+                // Ctrl+, 切换表情窗：没开就打开，开着就关掉
+                if (mEmojiPopup != null && mEmojiPopup.isShowing()) {
+                    dismissEmojiPicker();
+                } else {
+                    showEmojiPicker();
+                }
                 swallow(keyCode);
                 return true;
             }

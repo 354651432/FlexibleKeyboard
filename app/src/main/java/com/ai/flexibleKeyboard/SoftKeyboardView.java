@@ -409,7 +409,7 @@ final class SoftKeyboardView extends View {
 
         float radius = dp(6);
         mShadowPaint.setColor(COLOR_KEY_SHADOW);
-        mHintPaint.setColor(0xFF7C8B9E);
+        mHintPaint.setColor(COLOR_KEY_HINT);
         mHintPaint.setTextSize(sp(9.5f));
 
         long now = SystemClock.uptimeMillis();
@@ -464,7 +464,7 @@ final class SoftKeyboardView extends View {
                 boolean expectInitial = (ime.mComposing.length() % 2 == 0);
                 String hint = expectInitial ? initialHintOf(k) : k.shuangpinHint;
                 if (!hint.isEmpty()) {
-                    mHintPaint.setColor(expectInitial ? 0xFF9AA7B8 : 0xFF7C8B9E);
+                    mHintPaint.setColor(expectInitial ? COLOR_KEY_HINT_ON : COLOR_KEY_HINT);
                     canvas.drawText(hint, body.right - dp(3), body.top + dp(11), mHintPaint);
                 }
             }

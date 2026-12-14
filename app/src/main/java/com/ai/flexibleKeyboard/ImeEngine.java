@@ -1445,13 +1445,9 @@ final class ImeEngine {
             if (it.word.codePointCount(0, it.word.length()) < 2) {
                 continue;
             }
-            // 内置词库里本来就能打出来的词：历史版本误学进来的，顺手从库里清掉
-            if (isBuiltinWord(it.code, it.word)) {
-                if (mLearningListener != null) {
-                    mLearningListener.onUserWordRemoved(it.code, it.word);
-                }
-                continue;
-            }
+            // 注意：这里不按「内置词库是否已有」删除历史记录。
+            // 判定依赖双拼解码，一旦解码歧义就可能把用户自己攒的词误删，代价太大；
+            // 内置词拦截只在「新学习」时生效（见 learnUserPhrase）。
             LinkedHashMap<String, Integer> map = mUserLearned.get(it.code);
             if (map == null) {
                 map = new LinkedHashMap<>();

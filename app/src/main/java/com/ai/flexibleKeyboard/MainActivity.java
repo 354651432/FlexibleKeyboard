@@ -101,33 +101,41 @@ public class MainActivity extends Activity {
     private final List<String> mSectionTitles = new ArrayList<>();
     private final List<TextView> mNavItems = new ArrayList<>();
     private int mCurrentSection = 0;
+    /** 切换外观后要 recreate()，这里记住重建前停在哪一页 */
+    private static int sRestoreSection = -1;
     private boolean mDrawerOpen = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // 深色模式要在 super.onCreate 之前定下来：对话框、EditText 光标等跟着 Activity 主题走
+        int darkMode = SettingsDb.get(this).getInt(SettingsDb.K_DARK_MODE);
+        ImeTheme.applyMode(this, darkMode);
+        setTheme(ImeTheme.isDark()
+                ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(savedInstanceState);
 
         // ---------------- 平板式双栏：左菜单 + 右内容（参考系统设置） ----------------
         final int statusBarH = statusBarHeight();
         mShell = new FrameLayout(this);
-        mShell.setBackgroundColor(0xFFF4F6FA);
+        mShell.setBackgroundColor(COLOR_PAGE_BG);
 
         mPage = new LinearLayout(this);
         mPage.setOrientation(LinearLayout.HORIZONTAL);
-        mPage.setBackgroundColor(0xFFF4F6FA);
+        mPage.setBackgroundColor(COLOR_PAGE_BG);
         mShell.addView(mPage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // ---- 左栏：标题 + 搜索 + 分类列表 + 常驻状态 ----
         LinearLayout leftPane = new LinearLayout(this);
         leftPane.setOrientation(LinearLayout.VERTICAL);
-        leftPane.setBackgroundColor(Color.WHITE);
+        leftPane.setBackgroundColor(COLOR_CARD_BG);
 
         TextView leftTitle = new TextView(this);
         leftTitle.setText("设置");
         leftTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         leftTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        leftTitle.setTextColor(0xFF0F172A);
+        leftTitle.setTextColor(COLOR_TEXT_MAIN);
         leftTitle.setPadding(actDp(20), actDp(12) + statusBarH, actDp(20), actDp(10));
         leftPane.addView(leftTitle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -136,8 +144,8 @@ public class MainActivity extends Activity {
         mSearchBox.setHint("搜索");
         mSearchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         mSearchBox.setSingleLine(true);
-        mSearchBox.setTextColor(0xFF0F172A);
-        mSearchBox.setHintTextColor(0xFF94A3B8);
+        mSearchBox.setTextColor(COLOR_TEXT_MAIN);
+        mSearchBox.setHintTextColor(COLOR_TEXT_HINT);
         mSearchBox.setPadding(actDp(14), actDp(9), actDp(14), actDp(9));
         mSearchBox.setBackground(searchBoxBg());
         mSearchBox.addTextChangedListener(new android.text.TextWatcher() {
@@ -172,13 +180,13 @@ public class MainActivity extends Activity {
         mDrawerNavList = navList;
 
         View leftDivider = new View(this);
-        leftDivider.setBackgroundColor(0xFFE2E8F0);
+        leftDivider.setBackgroundColor(COLOR_BORDER);
         leftPane.addView(leftDivider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, actDp(1)));
 
         LinearLayout footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setBackgroundColor(0xFFF8FAFC);
+        footer.setBackgroundColor(COLOR_FIELD_BG);
         footer.setPadding(actDp(20), actDp(12), actDp(20), actDp(14));
 
         TextView footerTitle = new TextView(this);
@@ -202,7 +210,7 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 0.34f));
 
         View colDivider = new View(this);
-        colDivider.setBackgroundColor(0xFFE2E8F0);
+        colDivider.setBackgroundColor(COLOR_BORDER);
         mColDivider = colDivider;
         mPage.addView(colDivider, new LinearLayout.LayoutParams(
                 actDp(1), ViewGroup.LayoutParams.MATCH_PARENT));
@@ -210,7 +218,7 @@ public class MainActivity extends Activity {
         // ---- 右栏：当前分类标题 + 内容 ----
         LinearLayout rightPane = new LinearLayout(this);
         rightPane.setOrientation(LinearLayout.VERTICAL);
-        rightPane.setBackgroundColor(0xFFF4F6FA);
+        rightPane.setBackgroundColor(COLOR_PAGE_BG);
 
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -221,7 +229,7 @@ public class MainActivity extends Activity {
         mMenuBtn.setText("☰");
         mMenuBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         mMenuBtn.setGravity(Gravity.CENTER);
-        mMenuBtn.setTextColor(0xFF0F172A);
+        mMenuBtn.setTextColor(COLOR_TEXT_MAIN);
         mMenuBtn.setOnClickListener(v -> toggleLeftPane());
         titleRow.addView(mMenuBtn, new LinearLayout.LayoutParams(actDp(42), actDp(42)));
 
@@ -229,7 +237,7 @@ public class MainActivity extends Activity {
         mTitleBar.setText("设置");
         mTitleBar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         mTitleBar.setTypeface(Typeface.DEFAULT_BOLD);
-        mTitleBar.setTextColor(0xFF0F172A);
+        mTitleBar.setTextColor(COLOR_TEXT_MAIN);
         mTitleBar.setPadding(actDp(4), 0, 0, 0);
         titleRow.addView(mTitleBar, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -238,13 +246,13 @@ public class MainActivity extends Activity {
         mPrevBtn.setText("‹");
         mPrevBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         mPrevBtn.setGravity(Gravity.CENTER);
-        mPrevBtn.setTextColor(0xFF334155);
+        mPrevBtn.setTextColor(COLOR_TEXT_SUB);
         mPrevBtn.setOnClickListener(v -> showSection(mCurrentSection - 1));
         titleRow.addView(mPrevBtn, new LinearLayout.LayoutParams(actDp(44), actDp(44)));
 
         mPageIndicator = new TextView(this);
         mPageIndicator.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        mPageIndicator.setTextColor(0xFF64748B);
+        mPageIndicator.setTextColor(COLOR_TEXT_MUTED);
         mPageIndicator.setGravity(Gravity.CENTER);
         mPageIndicator.setPadding(actDp(4), 0, actDp(4), 0);
         titleRow.addView(mPageIndicator);
@@ -253,7 +261,7 @@ public class MainActivity extends Activity {
         mNextBtn.setText("›");
         mNextBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         mNextBtn.setGravity(Gravity.CENTER);
-        mNextBtn.setTextColor(0xFF334155);
+        mNextBtn.setTextColor(COLOR_TEXT_SUB);
         mNextBtn.setOnClickListener(v -> showSection(mCurrentSection + 1));
         titleRow.addView(mNextBtn, new LinearLayout.LayoutParams(actDp(44), actDp(44)));
 
@@ -261,7 +269,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         mContentScroll = new ScrollView(this);
-        mContentScroll.setBackgroundColor(0xFFF4F6FA);
+        mContentScroll.setBackgroundColor(COLOR_PAGE_BG);
         mContentScroll.setFillViewport(true);
         rightPane.addView(mContentScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -283,7 +291,7 @@ public class MainActivity extends Activity {
         title.setText("FlexibleKeyboard");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(0xFF0F172A);
+        title.setTextColor(COLOR_TEXT_MAIN);
         headerCard.addView(title);
 
         TextView pkgInfo = new TextView(this);
@@ -297,7 +305,7 @@ public class MainActivity extends Activity {
         mStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         mStatusText.setPadding(actDp(10), actDp(8), actDp(10), actDp(8));
         GradientDrawable stBg = new GradientDrawable();
-        stBg.setColor(0xFFE8F0FE);
+        stBg.setColor(COLOR_INFO_BG);
         stBg.setCornerRadius(actDp(8));
         mStatusText.setBackground(stBg);
         headerCard.addView(mStatusText);
@@ -306,7 +314,7 @@ public class MainActivity extends Activity {
         btnRow1.setOrientation(LinearLayout.HORIZONTAL);
         btnRow1.setPadding(0, actDp(12), 0, 0);
 
-        Button enableBtn = createActionButton("1. 启用输入法", COLOR_ACCENT_BLUE, Color.WHITE);
+        Button enableBtn = createActionButton("1. 启用输入法", COLOR_ACCENT_BLUE, COLOR_ON_ACCENT);
         enableBtn.setOnClickListener(v -> {
             try {
                 startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS));
@@ -317,7 +325,7 @@ public class MainActivity extends Activity {
         b1Lp.rightMargin = actDp(8);
         btnRow1.addView(enableBtn, b1Lp);
 
-        Button switchBtn = createActionButton("2. 切换输入法", COLOR_ACCENT_GREEN, Color.WHITE);
+        Button switchBtn = createActionButton("2. 切换输入法", COLOR_ACCENT_GREEN, COLOR_ON_ACCENT);
         switchBtn.setOnClickListener(v -> {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
@@ -327,7 +335,7 @@ public class MainActivity extends Activity {
         btnRow1.addView(switchBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         headerCard.addView(btnRow1);
 
-        Button appInfoBtn = createActionButton("应用详情 / 卸载应用", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        Button appInfoBtn = createActionButton("应用详情 / 卸载应用", COLOR_BORDER, COLOR_TEXT_DARK);
         appInfoBtn.setOnClickListener(v -> {
             Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
             intent.setData(Uri.parse("package:" + getPackageName()));
@@ -357,7 +365,7 @@ public class MainActivity extends Activity {
         mDictStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         mDictStatusText.setPadding(actDp(10), actDp(8), actDp(10), actDp(8));
         GradientDrawable dsBg = new GradientDrawable();
-        dsBg.setColor(0xFFEAF6EE);
+        dsBg.setColor(COLOR_GOOD_BG);
         dsBg.setCornerRadius(actDp(8));
         mDictStatusText.setBackground(dsBg);
         dictCard.addView(mDictStatusText);
@@ -366,13 +374,13 @@ public class MainActivity extends Activity {
         dictBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         dictBtnRow.setPadding(0, actDp(10), 0, 0);
 
-        Button importBtn = createActionButton("导入词库 (.scel / .txt)", 0xFF334155, Color.WHITE);
+        Button importBtn = createActionButton("导入词库 (.scel / .txt)", COLOR_BTN_SOLID, COLOR_ON_ACCENT);
         importBtn.setOnClickListener(v -> pickScelFile());
         LinearLayout.LayoutParams ibLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ibLp.rightMargin = actDp(8);
         dictBtnRow.addView(importBtn, ibLp);
 
-        Button clearDictBtn = createActionButton("清空导入词库", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        Button clearDictBtn = createActionButton("清空导入词库", COLOR_BORDER, COLOR_TEXT_DARK);
         clearDictBtn.setOnClickListener(v -> {
             ScelImporter.clearUserDict(this);
             refreshDictStatus("已清空导入词库，重启输入法后生效");
@@ -400,9 +408,9 @@ public class MainActivity extends Activity {
         mTestInput.setTextColor(COLOR_TEXT_DARK);
         mTestInput.setPadding(actDp(10), actDp(10), actDp(10), actDp(10));
         GradientDrawable etBg = new GradientDrawable();
-        etBg.setColor(0xFFF8FAFC);
+        etBg.setColor(COLOR_FIELD_BG);
         etBg.setCornerRadius(actDp(8));
-        etBg.setStroke(actDp(1), 0xFFCBD5E1);
+        etBg.setStroke(actDp(1), COLOR_FIELD_STROKE);
         mTestInput.setBackground(etBg);
         LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -413,7 +421,7 @@ public class MainActivity extends Activity {
         testBtnRow.setOrientation(LinearLayout.HORIZONTAL);
         testBtnRow.setPadding(0, actDp(8), 0, 0);
 
-        Button focusBtn = createActionButton("聚焦测试框", COLOR_ACCENT_BLUE, Color.WHITE);
+        Button focusBtn = createActionButton("聚焦测试框", COLOR_ACCENT_BLUE, COLOR_ON_ACCENT);
         focusBtn.setOnClickListener(v -> {
             mTestInput.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -425,7 +433,7 @@ public class MainActivity extends Activity {
         fbLp.rightMargin = actDp(8);
         testBtnRow.addView(focusBtn, fbLp);
 
-        Button clearTestBtn = createActionButton("清空测试文本", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        Button clearTestBtn = createActionButton("清空测试文本", COLOR_BORDER, COLOR_TEXT_DARK);
         clearTestBtn.setOnClickListener(v -> mTestInput.setText(""));
         testBtnRow.addView(clearTestBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         testCard.addView(testBtnRow);
@@ -491,7 +499,10 @@ public class MainActivity extends Activity {
                 "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试",
                 "键位与快捷键", "快捷输入"});
         buildNavItems();
-        showSection(0);
+        // 切换外观后重建：回到原来那一页
+        int restore = sRestoreSection;
+        sRestoreSection = -1;
+        showSection(restore >= 0 && restore < mSections.size() ? restore : 0);
         // 竖屏默认收起左栏，横屏默认并排展开
         mLeftVisible = !isPortrait();
         applyPaneLayout();
@@ -570,20 +581,20 @@ public class MainActivity extends Activity {
             TextView name = new TextView(this);
             name.setText(mSectionTitles.get(i));
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            name.setTextColor(0xFF334155);
+            name.setTextColor(COLOR_TEXT_SUB);
             row.addView(name, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView value = new TextView(this);
             value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            value.setTextColor(0xFF94A3B8);
+            value.setTextColor(COLOR_TEXT_HINT);
             value.setSingleLine(true);
             row.addView(value);
 
             TextView arrow = new TextView(this);
             arrow.setText("›");
             arrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-            arrow.setTextColor(0xFF94A3B8);
+            arrow.setTextColor(COLOR_TEXT_HINT);
             arrow.setPadding(actDp(8), 0, 0, 0);
             row.addView(arrow);
 
@@ -738,7 +749,7 @@ public class MainActivity extends Activity {
 
     private GradientDrawable searchBoxBg() {
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(0xFFF1F5F9);
+        gd.setColor(COLOR_PILL_SOFT);
         gd.setCornerRadius(actDp(20));
         return gd;
     }
@@ -768,10 +779,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < mNavItems.size() && i < mNavRows.size(); i++) {
             TextView name = mNavItems.get(i);
             boolean sel = (i == index);
-            name.setTextColor(sel ? COLOR_ACCENT_BLUE : 0xFF334155);
+            name.setTextColor(sel ? COLOR_ACCENT_BLUE : COLOR_TEXT_SUB);
             name.setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(sel ? 0xFFE8F0FE : Color.TRANSPARENT);
+            bg.setColor(sel ? COLOR_INFO_BG : Color.TRANSPARENT);
             bg.setCornerRadius(actDp(10));
             mNavRows.get(i).setBackground(bg);
         }
@@ -869,9 +880,9 @@ public class MainActivity extends Activity {
         String statusMsg = "系统启用状态：" + (enabled ? "已启用 ✓" : "未启用（请点击“1. 启用输入法”）")
                 + "\n当前默认输入法：" + (isDefault ? "已设为当前输入法 ✓" : "未切换（请点击“2. 切换输入法”）");
         mStatusText.setText(statusMsg);
-        mStatusText.setTextColor((enabled && isDefault) ? 0xFF166534 : 0xFF1E3A8A);
+        mStatusText.setTextColor((enabled && isDefault) ? COLOR_OK_TEXT : COLOR_INFO_TEXT);
         ((GradientDrawable) mStatusText.getBackground())
-                .setColor((enabled && isDefault) ? 0xFFDCFCE7 : 0xFFE8F0FE);
+                .setColor((enabled && isDefault) ? COLOR_OK_BG : COLOR_INFO_BG);
     }
 
     /** 抽屉底部的常驻状态：启用/默认 + 关键开关的当前值 */
@@ -917,21 +928,21 @@ public class MainActivity extends Activity {
         TextView dot = new TextView(this);
         dot.setText("●");
         dot.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
-        dot.setTextColor(ok ? 0xFF16A34A : 0xFFDC2626);
+        dot.setTextColor(ok ? COLOR_GREEN : COLOR_RED);
         dot.setPadding(0, 0, actDp(6), 0);
         row.addView(dot);
 
         TextView name = new TextView(this);
         name.setText(label);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        name.setTextColor(0xFF64748B);
+        name.setTextColor(COLOR_TEXT_MUTED);
         row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView val = new TextView(this);
         val.setText(value);
         val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         val.setTypeface(Typeface.DEFAULT_BOLD);
-        val.setTextColor(ok ? 0xFF334155 : 0xFFDC2626);
+        val.setTextColor(ok ? COLOR_TEXT_SUB : COLOR_RED);
         row.addView(val);
 
         mDrawerStatusBox.addView(row, new LinearLayout.LayoutParams(
@@ -943,9 +954,9 @@ public class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(actDp(14), actDp(14), actDp(14), actDp(14));
         GradientDrawable gd = new GradientDrawable();
-        gd.setColor(Color.WHITE);
+        gd.setColor(COLOR_CARD_BG);
         gd.setCornerRadius(actDp(12));
-        gd.setStroke(actDp(1), 0xFFE2E8F0);
+        gd.setStroke(actDp(1), COLOR_BORDER);
         card.setBackground(gd);
         return card;
     }
@@ -962,7 +973,7 @@ public class MainActivity extends Activity {
         tv.setText(text);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setTextColor(0xFF0F172A);
+        tv.setTextColor(COLOR_TEXT_MAIN);
         return tv;
     }
 
@@ -993,9 +1004,9 @@ public class MainActivity extends Activity {
             cell.setGravity(Gravity.CENTER);
             cell.setPadding(actDp(2), actDp(5), actDp(2), actDp(5));
             GradientDrawable gd = new GradientDrawable();
-            gd.setColor(0xFFF1F5F9);
+            gd.setColor(COLOR_PILL_SOFT);
             gd.setCornerRadius(actDp(6));
-            gd.setStroke(actDp(1), 0xFFCBD5E1);
+            gd.setStroke(actDp(1), COLOR_FIELD_STROKE);
             cell.setBackground(gd);
 
             TextView keyTv = new TextView(this);
@@ -1064,6 +1075,7 @@ public class MainActivity extends Activity {
         addToggleRow(card, SettingsDb.K_CHINESE_PUNCTUATION, "中文标点", "半角", "全角");
         addToggleRow(card, SettingsDb.K_DEFAULT_CHINESE, "启动输入模式", "英文", "中文");
         addToggleRow(card, SettingsDb.K_KEY_EFFECTS, "按键特效", "关", "开");
+        addThemeRow(card);
 
         root.addView(card, cardLayoutParams());
     }
@@ -1082,20 +1094,57 @@ public class MainActivity extends Activity {
         name.setTextColor(COLOR_TEXT_DARK);
         row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final Button btn = createActionButton("", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        final Button btn = createActionButton("", COLOR_BORDER, COLOR_TEXT_DARK);
         btn.setMinWidth(actDp(78));
         btn.setOnClickListener(v -> {
             boolean next = !stateDb().getBool(key);
             stateDb().setBool(key, next);
             btn.setText(next ? onText : offText);
-            btn.setBackground(roundedBg(next ? 0xFFDCFCE7 : 0xFFE2E8F0));
+            btn.setBackground(roundedBg(next ? COLOR_OK_BG : COLOR_BORDER));
         });
         boolean cur = stateDb().getBool(key);
         btn.setText(cur ? onText : offText);
-        btn.setBackground(roundedBg(cur ? 0xFFDCFCE7 : 0xFFE2E8F0));
+        btn.setBackground(roundedBg(cur ? COLOR_OK_BG : COLOR_BORDER));
         row.addView(btn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(row);
+    }
+
+
+    /** 一行三选一：外观（跟随系统 / 浅色 / 深色），改完立刻重建设置页并把配色推给输入法 */
+    private void addThemeRow(LinearLayout card) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, actDp(5), 0, actDp(5));
+
+        TextView name = new TextView(this);
+        name.setText("外观");
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        name.setTextColor(COLOR_TEXT_DARK);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final String[] labels = {"跟随系统", "浅色", "深色"};
+        int cur = clampThemeMode(stateDb().getInt(SettingsDb.K_DARK_MODE));
+        Button btn = createActionButton(labels[cur], COLOR_BORDER, COLOR_TEXT_DARK);
+        btn.setMinWidth(actDp(110));
+        btn.setOnClickListener(v -> {
+            int next = (clampThemeMode(stateDb().getInt(SettingsDb.K_DARK_MODE)) + 1) % 3;
+            stateDb().set(SettingsDb.K_DARK_MODE, String.valueOf(next));
+            ImeTheme.applyMode(this, next);
+            // 输入法那边可能正开着：直接换配色，不用等它重新弹出
+            FlexibleKeyboardInputMethodService.notifyThemeChanged();
+            // 设置页自己也要换：重建界面并停在当前分类
+            sRestoreSection = mCurrentSection;
+            recreate();
+        });
+        row.addView(btn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(row);
+    }
+
+    private static int clampThemeMode(int mode) {
+        return (mode < 0 || mode > 2) ? ImeTheme.MODE_SYSTEM : mode;
     }
 
     /** 快捷输入：编码触发的日期/时间/星期，输出格式在这里配 */
@@ -1133,7 +1182,7 @@ public class MainActivity extends Activity {
         name.setTextColor(COLOR_TEXT_DARK);
         row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final Button btn = createActionButton("", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        final Button btn = createActionButton("", COLOR_BORDER, COLOR_TEXT_DARK);
         btn.setMinWidth(actDp(110));
         // 真实值：日期/时间/星期都按各自当前格式渲染，改任一行就把三行一起刷新
         final Runnable refresh = () -> btn.setText(QuickInput.textFor(kind,
@@ -1198,19 +1247,19 @@ public class MainActivity extends Activity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setPadding(0, actDp(8), 0, 0);
 
-        Button addBtn = createActionButton("添加", 0xFF334155, Color.WHITE);
+        Button addBtn = createActionButton("添加", COLOR_BTN_SOLID, COLOR_ON_ACCENT);
         addBtn.setOnClickListener(v -> showAddWordDialog(blocked));
         LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         aLp.rightMargin = actDp(8);
         btnRow.addView(addBtn, aLp);
 
-        Button refreshBtn = createActionButton("刷新", 0xFFE2E8F0, COLOR_TEXT_DARK);
+        Button refreshBtn = createActionButton("刷新", COLOR_BORDER, COLOR_TEXT_DARK);
         refreshBtn.setOnClickListener(v -> refreshWords(blocked));
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         rLp.rightMargin = actDp(8);
         btnRow.addView(refreshBtn, rLp);
 
-        Button clearBtn = createActionButton("清空", 0xFFFEE2E2, 0xFF991B1B);
+        Button clearBtn = createActionButton("清空", COLOR_ERR_BG, COLOR_ERR_TEXT);
         clearBtn.setOnClickListener(v -> {
             if (blocked) {
                 stateDb().clearBlockedWords();
@@ -1269,7 +1318,7 @@ public class MainActivity extends Activity {
             tv.setTextColor(COLOR_TEXT_DARK);
             row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button edit = createActionButton("编辑", 0xFFE2E8F0, COLOR_TEXT_DARK);
+            Button edit = createActionButton("编辑", COLOR_BORDER, COLOR_TEXT_DARK);
             edit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             edit.setOnClickListener(v -> showEditWordDialog(blocked, it));
             LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
@@ -1277,7 +1326,7 @@ public class MainActivity extends Activity {
             editLp.rightMargin = actDp(6);
             row.addView(edit, editLp);
 
-            Button del = createActionButton(blocked ? "解除" : "删除", 0xFFE2E8F0, COLOR_TEXT_DARK);
+            Button del = createActionButton(blocked ? "解除" : "删除", COLOR_BORDER, COLOR_TEXT_DARK);
             del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             del.setOnClickListener(v -> {
                 if (blocked) {

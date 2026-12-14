@@ -58,9 +58,9 @@ final class CursorCandidatePopupView extends LinearLayout {
         setPadding(dp(8), dp(6), dp(8), dp(6));
 
         GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.WHITE);
+        cardBg.setColor(COLOR_CARD_BG);
         cardBg.setCornerRadius(dp(10));
-        cardBg.setStroke(dp(1), 0xFFCBD5E1);
+        cardBg.setStroke(dp(1), COLOR_FIELD_STROKE);
         setBackground(cardBg);
 
         // 上行：模式 + 编码 + Tab 默认补全提示
@@ -71,7 +71,7 @@ final class CursorCandidatePopupView extends LinearLayout {
         mModeTag = new TextView(context);
         mModeTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         mModeTag.setTypeface(Typeface.DEFAULT_BOLD);
-        mModeTag.setTextColor(Color.WHITE);
+        mModeTag.setTextColor(COLOR_ON_ACCENT);
         mModeTag.setPadding(dp(6), dp(2), dp(6), dp(2));
         GradientDrawable tagBg = new GradientDrawable();
         tagBg.setColor(COLOR_ACCENT_BLUE);
@@ -97,7 +97,7 @@ final class CursorCandidatePopupView extends LinearLayout {
         mTabChip.setMaxWidth(dp(135));
         mTabChip.setEllipsize(TextUtils.TruncateAt.END);
         GradientDrawable tabBg = new GradientDrawable();
-        tabBg.setColor(0xFFE8F0FE);
+        tabBg.setColor(COLOR_PILL_ACCENT_BG);
         tabBg.setCornerRadius(dp(6));
         mTabChip.setBackground(tabBg);
         mTabChip.setOnClickListener(v -> ime.handleTabCompletion());
@@ -241,8 +241,8 @@ final class CursorCandidatePopupView extends LinearLayout {
             lp.rightMargin = dp(2);
             mStrip.addView(cell, lp);
         }
-        mPrevBtn.setTextColor(ime.hasPrevPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
-        mNextBtn.setTextColor(ime.hasNextPage() ? COLOR_ACCENT_BLUE : 0xFFB0BAC8);
+        mPrevBtn.setTextColor(ime.hasPrevPage() ? COLOR_ACCENT_BLUE : COLOR_FADED);
+        mNextBtn.setTextColor(ime.hasNextPage() ? COLOR_ACCENT_BLUE : COLOR_FADED);
 
         // ←→ 挪动高亮时把选中的候选滚进可视区
         final int sel = Math.max(0, ime.mBarSel);
@@ -270,7 +270,7 @@ final class CursorCandidatePopupView extends LinearLayout {
             if (!showNumber) {
                 prefixColor = Color.TRANSPARENT;
             } else {
-                prefixColor = selected ? 0xFF1D4ED8 : COLOR_TEXT_MUTED;
+                prefixColor = selected ? COLOR_SEL_TEXT : COLOR_TEXT_MUTED;
             }
             ss.setSpan(new ForegroundColorSpan(prefixColor),
                     0, numPrefix.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -283,7 +283,7 @@ final class CursorCandidatePopupView extends LinearLayout {
         cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, CAND_TEXT_SP);
         cell.setSingleLine(true);
         cell.setEllipsize(TextUtils.TruncateAt.END);
-        cell.setTextColor(selected ? 0xFF1D4ED8 : COLOR_TEXT_DARK);
+        cell.setTextColor(selected ? COLOR_SEL_TEXT : COLOR_TEXT_DARK);
         cell.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         // 左对齐：序号占位后所有行的词都从同一条竖线开始，网格才对得齐
         cell.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
