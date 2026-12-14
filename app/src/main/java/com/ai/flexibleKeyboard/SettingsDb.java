@@ -53,6 +53,8 @@ final class SettingsDb extends SQLiteOpenHelper {
     static final String K_DEFAULT_CHINESE = "default_chinese_mode";
     /** 虚拟键盘按键特效 */
     static final String K_KEY_EFFECTS = "key_effects";
+    /** 上屏时在光标处喷火花粒子 */
+    static final String K_CURSOR_PARTICLES = "cursor_particles";
     /** 外观：0=跟随系统 1=浅色 2=深色 */
     static final String K_DARK_MODE = "dark_mode";
     /** 快捷输入：日期格式（索引见 QuickInput.DATE_FORMATS） */
@@ -73,6 +75,7 @@ final class SettingsDb extends SQLiteOpenHelper {
         m.put(K_CHINESE_PUNCTUATION, "1");
         m.put(K_DEFAULT_CHINESE, "1");
         m.put(K_KEY_EFFECTS, "1");
+        m.put(K_CURSOR_PARTICLES, "1");
         // 外观默认跟随系统夜间模式
         m.put(K_DARK_MODE, "0");
         // 默认中文日期格式 yyyy年M月d日；时间默认 24 小时制 HH:mm；星期默认 星期一

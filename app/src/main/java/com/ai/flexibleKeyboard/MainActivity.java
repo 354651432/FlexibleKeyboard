@@ -1075,6 +1075,7 @@ public class MainActivity extends Activity {
         addToggleRow(card, SettingsDb.K_CHINESE_PUNCTUATION, "中文标点", "半角", "全角");
         addToggleRow(card, SettingsDb.K_DEFAULT_CHINESE, "启动输入模式", "英文", "中文");
         addToggleRow(card, SettingsDb.K_KEY_EFFECTS, "按键特效", "关", "开");
+        addToggleRow(card, SettingsDb.K_CURSOR_PARTICLES, "光标粒子特效", "关", "开");
         addThemeRow(card);
 
         root.addView(card, cardLayoutParams());
@@ -1101,6 +1102,10 @@ public class MainActivity extends Activity {
             stateDb().setBool(key, next);
             btn.setText(next ? onText : offText);
             btn.setBackground(roundedBg(next ? COLOR_OK_BG : COLOR_BORDER));
+            // 光标粒子这类只在输入法运行时要用的开关，改完立刻推过去，不用等键盘重开
+            if (SettingsDb.K_CURSOR_PARTICLES.equals(key)) {
+                FlexibleKeyboardInputMethodService.notifyCursorParticlesChanged(next);
+            }
         });
         boolean cur = stateDb().getBool(key);
         btn.setText(cur ? onText : offText);

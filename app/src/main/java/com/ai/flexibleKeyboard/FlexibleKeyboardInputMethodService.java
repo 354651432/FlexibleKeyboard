@@ -203,6 +203,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     SettingsDb mSettings;
     /** 虚拟键盘按键特效开关（设置页可关） */
     boolean mKeyEffects = true;
+    /** 上屏时在光标处喷火花粒子（设置页可关） */
+    boolean mCursorParticles = true;
 
     // =========================================================================
     // 3. 生命周期与蓝牙/物理键盘检测
@@ -273,6 +275,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         mChinesePunctuation = mSettings.getBool(SettingsDb.K_CHINESE_PUNCTUATION);
         mIsChineseMode = mSettings.getBool(SettingsDb.K_DEFAULT_CHINESE);
         mKeyEffects = mSettings.getBool(SettingsDb.K_KEY_EFFECTS);
+        mCursorParticles = mSettings.getBool(SettingsDb.K_CURSOR_PARTICLES);
         mEngine.setFullPinyin(mFullPinyin);
         // 外观：设置里的选择或系统夜间开关变了，输入视图要按新配色重建一次
         if (ImeTheme.applyMode(this, mSettings.getInt(SettingsDb.K_DARK_MODE))
@@ -307,6 +310,28 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 svc.reloadLexiconFromDb();
                 svc.refreshAllBars();
             } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    /**
+     * 设置页切换了「光标粒子」：立刻生效，关掉时顺手把还在飘的粒子窗收掉。
+     */
+    static void notifyCursorParticlesChanged(final boolean enabled) {
+        final FlexibleKeyboardInputMethodService svc = sInstance;
+        if (svc == null) {
+            return;
+        }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    svc.mCursorParticles = enabled;
+                    if (!enabled) {
+                        svc.dismissParticlePopup();
+                    }
+                } catch (Throwable ignored) {
+                }
             }
         });
     }
@@ -657,6 +682,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         mCurrentEditorInfo = null;
         dismissCursorPopup();
         dismissEmojiPicker();
+        dismissParticlePopup();
         resetComposingState(false);
         mShowCandidateExpanded = false;
         setCandidatesViewShown(false);
@@ -860,6 +886,65 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     private PopupWindow mEmojiPopup;
     private EmojiPickerView mEmojiPickerView;
     private int mEmojiShowRetry = 0;
+
+    // ---------------- 光标处粒子特效（参考 Atom 的输入火焰） ----------------
+
+    private PopupWindow mParticlePopup;
+    private ParticleBurstView mParticleView;
+
+    /**
+     * 在光标的底部喷一簇火花。窗口不可触摸、不抢焦点，粒子散尽后自动收起，
+     * 所以即使一直留在光标旁也不会影响输入。
+     */
+    void spawnCursorParticles() {
+        if (!mCursorParticles || !mHasValidCursorAnchor) {
+            return;
+        }
+        View anchor = getActivePopupAnchorView();
+        if (anchor == null || anchor.getWindowToken() == null || !anchor.isAttachedToWindow()) {
+            return;
+        }
+        int w = dp(260);
+        int h = dp(200);
+        if (mParticlePopup == null) {
+            mParticleView = new ParticleBurstView(this);
+            mParticleView.setOnSettled(this::dismissParticlePopup);
+            mParticlePopup = new PopupWindow(mParticleView, w, h, false);
+            mParticlePopup.setTouchable(false);
+            mParticlePopup.setFocusable(false);
+            mParticlePopup.setOutsideTouchable(false);
+            mParticlePopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            mParticlePopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+            mParticlePopup.setClippingEnabled(false);
+            if (Build.VERSION.SDK_INT >= 29) {
+                mParticlePopup.setIsLaidOutInScreen(true);
+            }
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int x = Math.round(mCursorScreenX) - w / 2;
+        int y = Math.round(mCursorScreenBottomY) - h + dp(16);
+        x = Math.max(0, Math.min(x, Math.max(0, dm.widthPixels - w)));
+        y = Math.max(0, Math.min(y, Math.max(0, dm.heightPixels - h)));
+
+        if (!mParticlePopup.isShowing()) {
+            mParticlePopup.setWidth(w);
+            mParticlePopup.setHeight(h);
+            mParticlePopup.showAtLocation(anchor, Gravity.TOP | Gravity.START, x, y);
+        } else {
+            mParticlePopup.update(x, y, w, h);
+        }
+        // 喷发点放在窗口底部中间：正好压在光标下方
+        mParticleView.burst(w / 2f, h - dp(18), 22);
+    }
+
+    private void dismissParticlePopup() {
+        if (mParticlePopup != null && mParticlePopup.isShowing()) {
+            try {
+                mParticlePopup.dismiss();
+            } catch (Exception ignored) {
+            }
+        }
+    }
 
     void showEmojiPicker() {
         if (mInputRootView == null) {
@@ -2409,6 +2494,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     void commitTextDirect(String text) {
         // 直接上屏（标点/空格/英文字符/Alt 码等）说明「连续单字」的串断了
         flushSingleStreak();
+        // 粒子用「上屏前」的光标位置：commit 之后光标坐标要等应用回调才更新，会喷偏
+        spawnCursorParticles();
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
             ic.commitText(text, 1);
@@ -2545,6 +2632,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (cand == null) {
             return;
         }
+        // 同上：用上屏前的光标位置喷粒子
+        spawnCursorParticles();
         InputConnection ic = getCurrentInputConnection();
         if (mIsChineseMode) {
             if (cand.isQuick) {
