@@ -110,7 +110,7 @@ final class StatusCandidateBarView extends LinearLayout {
         LinearLayout topRow = new LinearLayout(context);
         topRow.setOrientation(HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        topRow.setPadding(0, 0, dp(2), 0);
+        topRow.setPadding(0, 0, dp(6), 0);
 
         // 虚拟键盘状态徽章（软键盘 / 蓝牙键盘），点一下切换软键盘显隐
         // 位置在声母/韵母之后（见下方 addView），显示为键盘图标
@@ -128,7 +128,8 @@ final class StatusCandidateBarView extends LinearLayout {
         mComposeBadge = createPill(context, "", COLOR_PILL_BG, COLOR_ACCENT_BLUE);
         mComposeBadge.setVisibility(GONE);
         mComposeBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        mComposeBadge.setMaxWidth(dp(190));
+        mComposeBadge.setMaxWidth(dp(300));
+        mComposeBadge.setEllipsize(android.text.TextUtils.TruncateAt.START);
         mComposeBadge.setSingleLine(true);
         topRow.addView(mComposeBadge, marginRight(dp(4)));
 

@@ -1313,6 +1313,43 @@ final class ImeEngine {
         return false;
     }
 
+    /**
+     * 中文按词编辑（Alt+D / Ctrl+W）用的词边界查询：某段 2~4 字是否为已知词。
+     * 词库本身是「拼音 → 词」的正排，第一次用到时才倒排一份词集合，之后常驻。
+     */
+    private Set<String> mWordSet;
+
+    boolean isKnownChineseWord(CharSequence t, int start, int end) {
+        if (t == null || start < 0 || end > t.length()) {
+            return false;
+        }
+        int len = end - start;
+        if (len < 2 || len > 4) {
+            return false;
+        }
+        ensureLoaded();
+        if (mWordSet == null) {
+            Set<String> set = new HashSet<>();
+            for (List<WordEntry> list : mPinyinWords.values()) {
+                if (list == null) {
+                    continue;
+                }
+                for (WordEntry w : list) {
+                    if (w == null || w.word == null) {
+                        continue;
+                    }
+                    int n = w.word.length();
+                    if (n >= 2 && n <= 4) {
+                        set.add(w.word);
+                    }
+                }
+            }
+            mWordSet = set;
+            android.util.Log.d("ImeEngine", "word set built: " + set.size());
+        }
+        return mWordSet.contains(t.subSequence(start, end).toString());
+    }
+
     void learnChinesePhrase(String shuangpinCode, String text) {
         if (shuangpinCode == null || shuangpinCode.isEmpty() || text == null || text.isEmpty()) {
             return;

@@ -1,15 +1,14 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <resources>
 
     <!--
-        输入法服务的窗口主题：窗口本身不画底色。
-        否则系统会给 IME 窗口铺一层 dialog 深灰背景，状态栏那一条看起来就成了
-        横跨整屏的灰带（即使状态栏视图只占右边一小块）。
-        键盘区域的底色由 SoftKeyboardView 自己绘制。
+        输入法服务的窗口主题。系统给 IME 窗口套的是内部 Theme.InputMethod（类似 DeviceDefault Dialog），
+        这里只是尽量把底色压掉；真正让窗口透出底层应用还要靠代码里改 window 背景与 format。
     -->
     <style name="ImeServiceTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:colorBackground">@android:color/transparent</item>
+        <item name="android:background">@android:color/transparent</item>
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowNoTitle">true</item>

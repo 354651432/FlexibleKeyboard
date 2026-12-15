@@ -11,6 +11,7 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -41,6 +42,8 @@ import android.view.WindowManager;
 import android.view.Window;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -122,6 +125,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
 
     final StringBuilder mComposing = new StringBuilder();
+    /** 编码内部的光标位置（0..mComposing.length()）：Ctrl+F/B 挪它，退格/输入都按它前后进行 */
+    int mComposingCaret = 0;
+    /** 编码在编辑器里的绝对起点，用于把光标摆回编码内部 */
+    int mComposingStart = 0;
     final List<Candidate> mAllCandidates = new ArrayList<>();
     final List<Candidate> mCurrentPageCandidates = new ArrayList<>();
     final List<Integer> mPageStarts = new ArrayList<>();
@@ -213,6 +220,13 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     @Override
     public void onCreate() {
+        // <service> 上的 android:theme 不是合法属性，会被直接忽略；输入法窗口想透明
+        // 必须在建窗口之前把主题设进来，否则窗口 format 一直是 OPAQUE，
+        // 底层应用透不出来，状态栏那条就变成横跨整屏的灰带
+        int imeTheme = getResources().getIdentifier("ImeServiceTheme", "style", getPackageName());
+        if (imeTheme != 0) {
+            setTheme(imeTheme);
+        }
         super.onCreate();
         sInstance = this;
         applyTransparentImeWindow();
@@ -662,6 +676,16 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     public void onWindowShown() {
         super.onWindowShown();
         applyTransparentImeWindow();
+        // 窗口显示后系统会再 apply 一次自己的 attributes，把 format/背景覆盖回去，
+        // 所以等一帧过去再补一次
+        if (mInputRootView != null) {
+            mInputRootView.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    applyTransparentImeWindow();
+                }
+            }, 120);
+        }
         // 窗口重新出现（例如从蓝牙键盘切回软键盘、或软键盘重新弹出）时，
         // 旧的屏幕坐标已失效，重置锚点并重新申请光标位置
         mHasValidCursorAnchor = false;
@@ -678,16 +702,60 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
      * 键盘区域的底色由 SoftKeyboardView 自己负责。
      */
     private void applyTransparentImeWindow() {
+        Window win;
         try {
-            Window win = getWindow().getWindow();
-            if (win == null) {
-                return;
-            }
+            win = getWindow().getWindow();
+        } catch (Throwable t) {
+            win = null;
+        }
+        if (win == null) {
+            return;
+        }
+        // 每一步单独兜住：任何一步抛异常都不能让后面的设置被跳过，
+        // 否则窗口会一直留着系统默认的 #303030 底色
+        try {
             win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            // dialog 主题会把 windowBackground 画在 decorView 上，单改 window 背景不够
+        } catch (Throwable ignored) {
+        }
+        try {
+            win.getDecorView().setBackground(null);
             win.getDecorView().setBackgroundColor(Color.TRANSPARENT);
+        } catch (Throwable ignored) {
+        }
+        try {
+            // 系统给 IME 套的那几层容器（SoftInputWindow → decor → content）也可能带底色，
+            // 只清到 mInputRootView 之前，不动我们自己画的 bar 和键盘
+            clearContainerBackgrounds(win.getDecorView());
+        } catch (Throwable ignored) {
+        }
+        try {
             win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         } catch (Throwable ignored) {
+        }
+        try {
+            // 窗口 format 必须是 TRANSLUCENT，否则即使背景是透明色，
+            // 系统给 IME 窗口建的 surface 仍然不透明，底下会透出一层灰
+            WindowManager.LayoutParams lp = win.getAttributes();
+            lp.format = PixelFormat.TRANSLUCENT;
+            lp.dimAmount = 0f;
+            win.setAttributes(lp);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把输入法窗口外层容器的底色清掉；mInputRootView 及其子树保持原样 */
+    private void clearContainerBackgrounds(View v) {
+        if (!(v instanceof ViewGroup)) {
+            return;
+        }
+        ViewGroup vg = (ViewGroup) v;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View child = vg.getChildAt(i);
+            if (child == mInputRootView) {
+                continue;
+            }
+            child.setBackgroundColor(Color.TRANSPARENT);
+            clearContainerBackgrounds(child);
         }
     }
 
@@ -817,13 +885,30 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return;
         }
         if (mComposing.length() > 0 && (newSelStart != candidatesEnd || newSelEnd != candidatesEnd)) {
+            // 光标落在编码区间「内部」（Ctrl+F/B 正在改编码）时不算打断：
+            // 只把编码内的光标位置同步过来，编码和候选都保留。
+            if (candidatesStart >= 0 && newSelStart == newSelEnd
+                    && newSelStart >= candidatesStart && newSelStart <= candidatesEnd) {
+                mComposingStart = candidatesStart;
+                mComposingCaret = newSelStart - candidatesStart;
+                return;
+            }
             if (candidatesStart != -1 && candidatesEnd != -1) {
                 mComposing.setLength(0);
+                mComposingCaret = 0;
                 mAllCandidates.clear();
                 mCurrentPageCandidates.clear();
                 mPageIndex = 0;
                 refreshAllBars();
             }
+        } else if (mComposing.length() > 0 && candidatesStart >= 0) {
+            // 光标在编码末尾：顺手把编码起点记下来
+            mComposingStart = candidatesStart;
+        }
+        if (mComposing.length() > 0 && candidatesStart < 0) {
+            // 编辑器报告「没有 composing 区间了」（文字被外部整段清空/替换时就是这样）：
+            // 核对真实文本，编码已经不在就丢掉，免得状态栏和候选都按陈旧的编码算
+            verifyComposingStillInEditor();
         }
     }
 
@@ -1131,7 +1216,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 && (mHwShiftDown || event.isShiftPressed());
         // 兜底校正：蓝牙栈 / 部分 ROM 会吞掉 shift 的抬起事件，导致键面一直停在大写。
         // 任何一个非 shift 按键的事件里，只要 meta 里没有 shift，就把状态收回来。
-        if (mHwShiftDown && !event.isShiftPressed()) {
+        // 带 Ctrl/Alt/Meta 的组合键不走这条校正：注入式组合键（如 Ctrl+Shift+A）的事件里往往不带
+        // shift meta，提前收回来会让 Shift 修饰彻底失效。
+        if (mHwShiftDown && !event.isShiftPressed()
+                && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
             mHwShiftDown = false;
             refreshAllBars();
         }
@@ -1157,6 +1245,12 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         // 系统快捷键（Ctrl+C / Ctrl+V / Alt+Tab 等）直接放行，但 Ctrl+. 切标点、Ctrl+, 开表情、
 // Ctrl+P/N 上下选候选、Ctrl+空格 结束补全并输入一个空格
         if (ctrlPressed) {
+            // readline（bash）习惯的光标移动：Ctrl+A/E/F/B、Ctrl+←/→，带 Shift 做选择。
+            // 只对已上屏的文字生效，完全不参与拼音编码状态。
+            if (ReadlineKeys.handle(this, keyCode, event, true, false, shiftPressed)) {
+                swallow(keyCode);
+                return true;
+            }
             if (keyCode == KeyEvent.KEYCODE_PERIOD) {
                 // 中文：全角/半角标点切换；英文：切换「补全」开关
                 if (mIsChineseMode) {
@@ -1179,6 +1273,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             }
             if (keyCode == KeyEvent.KEYCODE_SPACE) {
                 handleCtrlSpaceCommit();
+                swallow(keyCode);
+                return true;
+            }
+            if (keyCode == KeyEvent.KEYCODE_A) {
                 swallow(keyCode);
                 return true;
             }
@@ -1216,6 +1314,11 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return true;
         }
         if (altOrMeta || mHwAltDown) {
+            // readline 的 Alt+F / Alt+B（词级左右移动），带 Shift 做选择
+            if (ReadlineKeys.handle(this, keyCode, event, false, true, shiftPressed)) {
+                swallow(keyCode);
+                return true;
+            }
             // Alt+Backspace 同样不删词库里的词，只做普通退格（与拼音一致）
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
                 if (mHwAltCodeBuf.length() > 0) {
@@ -1698,7 +1801,65 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         togglePunctuationMode();
     }
 
+    /**
+     * 校验编辑器里是否还留着我这一份编码。
+     *
+     * 外部把输入框内容整段清掉/替换时（程序 setText、测试页「清空测试文本」、切换输入框），
+     * 编辑器里的 composing 没了，但 mComposing 还在，之后状态栏的「声母/韵母」、候选、
+     * 甚至下一次插入的位置都会错。这里拿编辑器真实文本比对一次，对不上就把编码丢掉。
+     *
+     * @return true 表示编码仍然有效（或本来就没有编码）
+     */
+    boolean verifyComposingStillInEditor() {
+        int n = mComposing.length();
+        if (n == 0) {
+            return true;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            resetStaleComposing();
+            return false;
+        }
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        if (et == null || et.text == null) {
+            return true;
+        }
+        CharSequence t = et.text;
+        String code = mComposing.toString();
+        // 1) 记下的起点处还是这串编码
+        int start = mComposingStart;
+        if (start >= 0 && start + n <= t.length()
+                && code.contentEquals(t.subSequence(start, start + n))) {
+            return true;
+        }
+        // 2) 起点失效了，再看光标前面是不是正好这串
+        int sel = et.selectionStart;
+        if (sel >= n && sel <= t.length()
+                && code.contentEquals(t.subSequence(sel - n, sel))) {
+            mComposingStart = sel - n;
+            return true;
+        }
+        resetStaleComposing();
+        return false;
+    }
+
+    /** 编辑器里的编码已经不存在：把输入法这边的编码/候选一起清掉 */
+    private void resetStaleComposing() {
+        mComposing.setLength(0);
+        mComposingCaret = 0;
+        mAllCandidates.clear();
+        mCurrentPageCandidates.clear();
+        mPageIndex = 0;
+        mShowCandidateExpanded = false;
+        mExpandedSel = -1;
+        refreshAllBars();
+    }
+
     void appendComposingChar(char ch) {
+        // 拼音/补全模式下先确认编辑器里还留着这份编码（外部清空文本会留下陈旧编码）
+        if (mIsChineseMode || mEnCompletion) {
+            verifyComposingStillInEditor();
+        }
         // 英文模式 + 关闭补全 = 纯打字：字符直接上屏，不进 composing，
         // 否则编辑器里会显示一条 composing 下划线（用户明确不要）
         if (!mIsChineseMode && !mEnCompletion) {
@@ -1716,7 +1877,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             requestCursorMonitor();
         }
         mAutoSpacePending = false;
-        mComposing.append(ch);
+        // 按编码内的光标位置插入：Ctrl+F/B 挪过光标后，新按键要落在那个位置
+        int at = Math.max(0, Math.min(mComposingCaret, mComposing.length()));
+        mComposing.insert(at, ch);
+        mComposingCaret = at + 1;
         updateComposingTextInEditor();
         recomputeCandidates();
     }
@@ -1833,8 +1997,17 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             dismissEmojiPicker();
             return;
         }
+        if (mComposing.length() > 0 && !verifyComposingStillInEditor()) {
+            // 编码在编辑器里已经不存在（被外部清空/替换）：按普通退格处理下面已上屏的文字
+        }
         if (mComposing.length() > 0) {
-            mComposing.deleteCharAt(mComposing.length() - 1);
+            // 删编码内光标前面那个字母；光标已在编码最前面时没有可删的
+            if (mComposingCaret <= 0) {
+                return;
+            }
+            int idx = Math.min(mComposingCaret, mComposing.length()) - 1;
+            mComposing.deleteCharAt(idx);
+            mComposingCaret = idx;
             if (mComposing.length() == 0) {
                 // 删到最后一个键时不要把它上屏：直接把编辑框里的编码抹掉
                 InputConnection ic = getCurrentInputConnection();
@@ -2204,6 +2377,36 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     }
 
     /**
+     * readline 编辑键（Ctrl+F/B、Ctrl+K/U/W、Alt+D 等）进来时，如果还有没上屏的编码，
+     * 先把编码结束掉：优先上屏当前选中的候选，没有选中就把原始编码上屏。
+     *
+     * 为什么不直接放着编码去移光标：setSelection 落到编码区间外，编辑器会把 composing
+     * 打断，而 mComposing 还留着旧码，后续候选就全对不上；可如果什么都不做，这些键在
+     * 输入过程中又完全没反应。所以这里统一「先落字、再执行动作」。
+     *
+     * @return true 表示编码已经清空，可以继续执行编辑动作
+     */
+    boolean commitComposingForReadline() {
+        if (mComposing.length() == 0) {
+            return false;
+        }
+        if (mShowCandidateExpanded && mExpandedSel >= 0 && commitExpandedSelection()) {
+            return mComposing.length() == 0;
+        }
+        // bar 默认高亮第 1 条（mBarSel == 0 也是它），所以这里直接按当前页第 1 条上屏
+        if (mBarSel > 0 && commitBarSelection()) {
+            return mComposing.length() == 0;
+        }
+        if (!mCurrentPageCandidates.isEmpty()) {
+            selectCandidate(mCurrentPageCandidates.get(0));
+        }
+        if (mComposing.length() > 0) {
+            commitRawComposingDirectly();
+        }
+        return mComposing.length() == 0;
+    }
+
+    /**
      * 回车键直接全部输入文本上屏
      */
     void commitRawComposingDirectly() {
@@ -2212,6 +2415,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         }
         String raw = mComposing.toString();
         mComposing.setLength(0);
+        mComposingCaret = 0;
         mAllCandidates.clear();
         mCurrentPageCandidates.clear();
         mPageIndex = 0;
@@ -2539,15 +2743,51 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     private void updateComposingTextInEditor() {
         InputConnection ic = getCurrentInputConnection();
-        if (ic != null) {
-            SpannableString ss = new SpannableString(mComposing.toString());
-            ss.setSpan(new UnderlineSpan(), 0, ss.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            ic.setComposingText(ss, 1);
+        if (ic == null) {
+            return;
         }
+        SpannableString ss = new SpannableString(mComposing.toString());
+        ss.setSpan(new UnderlineSpan(), 0, ss.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        ic.setComposingText(ss, 1);
+        // setComposingText 之后光标落在编码末尾，这里记下编码起点，并把光标摆回编码内部
+        ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+        if (et != null && et.selectionStart >= ss.length()) {
+            mComposingStart = et.selectionStart - ss.length();
+            int caret = Math.min(mComposingCaret, ss.length());
+            if (caret != ss.length()) {
+                ic.setSelection(mComposingStart + caret, mComposingStart + caret);
+            }
+        }
+    }
+
+    /**
+     * 在编码内部移动光标（Ctrl+F / Ctrl+B，Alt+F / Alt+B 到两端，Ctrl+A / Ctrl+E 到首尾）。
+     *
+     * @param delta -1 左移一位，+1 右移一位
+     * @param toEdge 直接跳到首（delta &lt; 0）或尾（delta &gt; 0）
+     * @return true 表示编码存在、按键已消费
+     */
+    boolean moveComposingCaret(int delta, boolean toEdge) {
+        if (mComposing.length() == 0) {
+            return false;
+        }
+        int target = toEdge ? (delta > 0 ? mComposing.length() : 0) : mComposingCaret + delta;
+        target = Math.max(0, Math.min(target, mComposing.length()));
+        // 已经在边界上：按键照样吃掉，免得漏成字母
+        if (target == mComposingCaret) {
+            return true;
+        }
+        mComposingCaret = target;
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null && mComposingStart >= 0) {
+            ic.setSelection(mComposingStart + target, mComposingStart + target);
+        }
+        return true;
     }
 
     void resetComposingState(boolean finishInEditor) {
         mComposing.setLength(0);
+        mComposingCaret = 0;
         mAllCandidates.clear();
         mCurrentPageCandidates.clear();
         mPageStarts.clear();
@@ -2701,8 +2941,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 int pos = mAllCandidates.indexOf(cand);
                 mEngine.recordPick(consumedCode, cand.text, pos < 0 ? 0 : pos);
                 mComposing.delete(0, cand.consumedKeys);
+                mComposingCaret = mComposing.length();
             } else {
                 mComposing.setLength(0);
+                mComposingCaret = 0;
             }
             mLastCommittedChinese = cand.text;
             mAutoSpacePending = false;
@@ -2715,6 +2957,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                     ic.finishComposingText();
                 }
                 mComposing.setLength(0);
+                mComposingCaret = 0;
                 mShowCandidateExpanded = false;
                 if (!fromPunctuation) {
                     recomputeNextWordSuggestions();
@@ -2733,6 +2976,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             }
             mEngine.learnEnglishWord(out);
             mComposing.setLength(0);
+            mComposingCaret = 0;
             mAllCandidates.clear();
             mCurrentPageCandidates.clear();
             mPageIndex = 0;
@@ -2854,27 +3098,28 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return mEngine.describeFullPinyinTail(mComposing.toString());
         }
         int n = mComposing.length();
-        char last = mComposing.charAt(n - 1);
-        String initial;
-        String finalLabel;
-        if (n % 2 == 1) {
-            initial = ImeEngine.initialLabelOf(last);
-            if (initial.isEmpty()) {
-                return "";
-            }
-            String keyName = Character.toLowerCase(last) + "键";
-            if (!initial.equals(String.valueOf(Character.toLowerCase(last)))) {
-                return "声母 " + initial + "（" + keyName + "）";
-            }
-            return "声母 " + initial;
+        // 只提示光标所在的那一个音节：光标在编码内部时按 mComposingCaret 定位，
+        // 落在第 gi 组（每两键一组：声母 + 韵母）。
+        int caret = Math.max(0, Math.min(mComposingCaret, n));
+        int gi = (caret <= 0) ? 0 : (caret - 1) / 2;
+        int base = gi * 2;
+        if (base >= n) {
+            base = Math.max(0, n - 1);
         }
-        char first = mComposing.charAt(n - 2);
-        initial = ImeEngine.initialLabelOf(first);
-        finalLabel = ImeEngine.finalLabelOf(last);
-        if (initial.isEmpty() || finalLabel.isEmpty()) {
-            return "";
+        String initial = ImeEngine.initialLabelOf(mComposing.charAt(base));
+        String finalLabel = (base + 1 < n) ? ImeEngine.finalLabelOf(mComposing.charAt(base + 1)) : "";
+        StringBuilder sb = new StringBuilder();
+        // 中文完整写法：声母 b·韵母 u
+        if (!initial.isEmpty()) {
+            sb.append("声母 ").append(initial);
         }
-        return "声母 " + initial + " · 韵母 " + finalLabel;
+        if (!finalLabel.isEmpty()) {
+            if (sb.length() > 0) {
+                sb.append("·");
+            }
+            sb.append("韵母 ").append(finalLabel);
+        }
+        return sb.toString();
     }
 
     /** 提示词窗 tab 形态下的高亮下标（-1 表示未展开 / bar 形态） */
