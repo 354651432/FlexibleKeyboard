@@ -38,6 +38,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.Window;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -214,6 +215,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
+        applyTransparentImeWindow();
         mPrefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         mSettings = SettingsDb.get(this);
         mEngine.attach(this);
@@ -589,7 +591,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     public View onCreateInputView() {
         mInputRootView = new LinearLayout(this);
         mInputRootView.setOrientation(LinearLayout.VERTICAL);
-        mInputRootView.setBackgroundColor(COLOR_KB_BG);
+        // 根布局透明：状态栏只占自身内容的宽度，不再是横跨整屏的一条深色底色；
+        // 键盘区域的底色由 SoftKeyboardView 自己带
+        mInputRootView.setBackgroundColor(Color.TRANSPARENT);
         mInputRootView.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -600,6 +604,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         // 候选面板只有光标旁的一个弹窗：bar 与 tab 由同一个 View 渲染，形态随 mShowCandidateExpanded 切换
 
         mSoftKeyboardView = new SoftKeyboardView(this, this);
+        mSoftKeyboardView.setBackgroundColor(COLOR_KB_BG);
         mInputRootView.addView(mSoftKeyboardView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -656,6 +661,7 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
     @Override
     public void onWindowShown() {
         super.onWindowShown();
+        applyTransparentImeWindow();
         // 窗口重新出现（例如从蓝牙键盘切回软键盘、或软键盘重新弹出）时，
         // 旧的屏幕坐标已失效，重置锚点并重新申请光标位置
         mHasValidCursorAnchor = false;
@@ -664,6 +670,25 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         updateCandidateBarVisibility();
         requestCursorMonitor();
         refreshAllBars();
+    }
+
+    /**
+     * 输入法窗口自身不要底色：状态栏只占它自己的内容宽度，
+     * 剩下的地方要能看见下面的应用界面，而不是一条横跨整屏的灰条。
+     * 键盘区域的底色由 SoftKeyboardView 自己负责。
+     */
+    private void applyTransparentImeWindow() {
+        try {
+            Window win = getWindow().getWindow();
+            if (win == null) {
+                return;
+            }
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            // dialog 主题会把 windowBackground 画在 decorView 上，单改 window 背景不够
+            win.getDecorView().setBackgroundColor(Color.TRANSPARENT);
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -863,7 +888,10 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     void openImeSettingsPage() {
         Intent intent = new Intent(this, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // 设置页已经开过就复用它并带到前台，别叠一堆同名的界面
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         startActivity(intent);
     }
 
@@ -904,8 +932,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (anchor == null || anchor.getWindowToken() == null || !anchor.isAttachedToWindow()) {
             return;
         }
-        int w = dp(260);
-        int h = dp(200);
+        int w = dp(320);
+        int h = dp(240);
         if (mParticlePopup == null) {
             mParticleView = new ParticleBurstView(this);
             mParticleView.setOnSettled(this::dismissParticlePopup);
@@ -933,8 +961,15 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         } else {
             mParticlePopup.update(x, y, w, h);
         }
-        // 喷发点放在窗口底部中间：正好压在光标下方
-        mParticleView.burst(w / 2f, h - dp(18), 22);
+        // 喷发点按「光标在窗口内的真实相对位置」算：
+        // 窗口贴屏幕边时会被系统夹回屏内，此时光标相对窗口已经偏了，
+        // 若仍按窗口中心喷，粒子就会出现在离光标很远的地方
+        float bx = mCursorScreenX - x;
+        float by = mCursorScreenBottomY - y - dp(2);
+        float margin = dp(26);
+        bx = Math.max(margin, Math.min(bx, w - margin));
+        by = Math.max(margin, Math.min(by, h - margin));
+        mParticleView.burst(bx, by, 22);
     }
 
     private void dismissParticlePopup() {

@@ -91,6 +91,7 @@ final class StatusCandidateBarView extends LinearLayout {
     private final TextView mPunctBadge;
     private final TextView mEmojiBadge;
     private final TextView mDeviceBadge;
+    private final TextView mSettingsBadge;
 
     private final LinearLayout mCandRow;
     private final LinearLayout mCandidateStrip;
@@ -180,7 +181,16 @@ final class StatusCandidateBarView extends LinearLayout {
             ime.toggleKeyboardVisibilityMode();
             return true;
         });
-        topRow.addView(mDeviceBadge);
+        topRow.addView(mDeviceBadge, marginRight(dp(4)));
+
+        // ⚙ = 设置入口（和长按其它徽章进设置等价，但这里给个显式按钮）
+        mSettingsBadge = createPill(context, "⚙", COLOR_PILL_BG, COLOR_TEXT_DARK);
+        mSettingsBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f);
+        mSettingsBadge.setMinWidth(dp(38));
+        mSettingsBadge.setMinHeight(dp(30));
+        mSettingsBadge.setContentDescription("设置");
+        mSettingsBadge.setOnClickListener(v -> ime.openImeSettingsPage());
+        topRow.addView(mSettingsBadge);
 
         // 整行按内容收窄并靠右；状态栏不再占满宽度
         LinearLayout.LayoutParams topLp = new LayoutParams(
