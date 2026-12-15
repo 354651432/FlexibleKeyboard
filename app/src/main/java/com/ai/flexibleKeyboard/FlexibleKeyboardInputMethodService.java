@@ -2509,6 +2509,11 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         }
     }
 
+    /** 可以「成对」但不能「嵌套」的引号左半边 */
+    private static boolean isQuoteLeft(char c) {
+        return c == '"' || c == '\'' || c == '“' || c == '‘';
+    }
+
     /**
      * 成对符号，模仿 IDE：
      * - 敲左半边：直接上屏「左+右」，光标回到中间
@@ -2579,7 +2584,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         boolean prevIsSameOpen = open != 0 && before != null && before.length() == 1
                 && before.charAt(0) == open;
 
-        if (nextIsClose && !prevIsSameOpen) {
+        // 引号和括号不一样：括号要能往里套（a((b))），引号不能套（"""" 没有意义），
+        // 所以在 "" 中间再按引号只跳过右引号，光标移到引号后面
+        if (nextIsClose && (!prevIsSameOpen || isQuoteLeft(open))) {
             // 后面已经是右半边了：只挪光标，不产生新字符
             sendArrowKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT);
         } else if (open == 0) {
