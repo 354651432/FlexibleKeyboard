@@ -58,6 +58,20 @@ final class ReadlineKeys {
     private static final int UNDO = 21;
     private static final int YANK_POP = 22;
     private static final int BACKSPACE = 23;
+    /** Ctrl+Alt+F：forward-sexp */
+    private static final int SEXP_FORWARD = 24;
+    /** Ctrl+Alt+B：backward-sexp */
+    private static final int SEXP_BACKWARD = 25;
+    /** Ctrl+Alt+K：kill-sexp */
+    private static final int SEXP_KILL = 26;
+    /** Ctrl+Alt+U：backward-up-list */
+    private static final int BACKWARD_UP_LIST = 27;
+    /** Alt+P：backward-paragraph（按段向上） */
+    private static final int PARAGRAPH_UP = 28;
+    /** Alt+N：forward-paragraph（按段向下） */
+    private static final int PARAGRAPH_DOWN = 29;
+    /** Alt+W：copy-region，只把选区放进 kill ring，不删除 */
+    private static final int COPY_REGION = 30;
 
     /** kill ring：下标 0 是最新一条，满了从尾部丢；连续 Ctrl+Y 沿下标往后走 */
     private static final java.util.ArrayList<String> sKillRing = new java.util.ArrayList<>();
@@ -98,7 +112,12 @@ final class ReadlineKeys {
         if (alt && keyCode == KeyEvent.KEYCODE_H && ime.mComposing.length() > 0) {
             return false;
         }
-        int action = actionFor(ctrl, keyCode, shift);
+        // Alt+N / Alt+P 是段落移动，逻辑同 Ctrl+P/N：还有编码或候选时交回候选上下选
+        if (alt && (keyCode == KeyEvent.KEYCODE_N || keyCode == KeyEvent.KEYCODE_P)
+                && (ime.mComposing.length() > 0 || !ime.mAllCandidates.isEmpty())) {
+            return false;
+        }
+        int action = actionFor(ctrl, alt, keyCode, shift);
         if (action == 0) {
             return false;
         }
@@ -141,7 +160,25 @@ final class ReadlineKeys {
     }
 
     /** 把按键映射成动作常量；不认识返回 0，交回调用方走原来的逻辑 */
-    private static int actionFor(boolean ctrl, int keyCode, boolean shift) {
+    private static int actionFor(boolean ctrl, boolean alt, int keyCode, boolean shift) {
+        // Ctrl+Alt 这一组是 Emacs 的 M-C-*（sexp 级操作），优先于单独的 Ctrl / Alt
+        if (ctrl && alt) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_F:
+                    return SEXP_FORWARD;
+                case KeyEvent.KEYCODE_B:
+                    return SEXP_BACKWARD;
+                case KeyEvent.KEYCODE_K:
+                    return SEXP_KILL;
+                case KeyEvent.KEYCODE_U:
+                    return BACKWARD_UP_LIST;
+                case KeyEvent.KEYCODE_Y:
+                    // Emacs 的 M-y：只做 yank-pop（和 Alt+Y 等价）
+                    return YANK_POP;
+                default:
+                    return 0;
+            }
+        }
         if (ctrl) {
             switch (keyCode) {
                 case KeyEvent.KEYCODE_A:
@@ -199,6 +236,12 @@ final class ReadlineKeys {
                 return CAPITALIZE_WORD;
             case KeyEvent.KEYCODE_Y:
                 return YANK_POP;
+            case KeyEvent.KEYCODE_N:
+                return PARAGRAPH_DOWN;
+            case KeyEvent.KEYCODE_P:
+                return PARAGRAPH_UP;
+            case KeyEvent.KEYCODE_W:
+                return COPY_REGION;
             default:
                 return 0;
         }
@@ -240,6 +283,40 @@ final class ReadlineKeys {
         if (action == SELECT_ALL) {
             return ic.setSelection(0, len);
         }
+        // sexp 级移动：括号 / 字符串 / 词这些结构化单位，见 Sexps
+        if (action == SEXP_FORWARD) {
+            return moveCursor(ic, Sexps.forward(t, hasSelection ? e : selEnd), selStart, shift);
+        }
+        if (action == SEXP_BACKWARD) {
+            return moveCursor(ic, Sexps.backward(t, hasSelection ? s : selStart), selStart, shift);
+        }
+        if (action == BACKWARD_UP_LIST) {
+            return moveCursor(ic, Sexps.backwardUpList(t, hasSelection ? s : selStart), selStart, shift);
+        }
+        if (action == SEXP_KILL) {
+            int kFrom = hasSelection ? s : selStart;
+            int kTo = hasSelection ? e : Sexps.forward(t, selStart);
+            if (kTo <= kFrom) {
+                // 文末没有可删的 sexp，但组合键仍要吃键
+                return true;
+            }
+            sKillRing.add(0, t.subSequence(kFrom, kTo).toString());
+            if (sKillRing.size() > KILL_RING_MAX) {
+                sKillRing.remove(sKillRing.size() - 1);
+            }
+            sYankIndex = -1;
+            return replaceRange(ic, kFrom, kTo, "");
+        }
+        if (action == COPY_REGION) {
+            // Alt+W：只复制进 kill ring，不动正文；没有选区就复制到下一个 sexp 末尾
+            int cFrom = hasSelection ? s : selStart;
+            int cTo = hasSelection ? e : Sexps.forward(t, selStart);
+            if (cTo <= cFrom) {
+                return true;
+            }
+            pushKill(t.subSequence(cFrom, cTo).toString());
+            return true;
+        }
         if (action == YANK || action == YANK_POP) {
             return yank(ic, s, e, hasSelection, action == YANK_POP);
         }
@@ -267,6 +344,10 @@ final class ReadlineKeys {
                 return moveCursor(ic, prevWord(t, hasSelection ? s : selStart), selStart, shift);
             case WORD_RIGHT:
                 return moveCursor(ic, nextWord(t, hasSelection ? e : selEnd), selStart, shift);
+            case PARAGRAPH_UP:
+                return moveCursor(ic, prevParagraph(t, hasSelection ? s : selStart), selStart, shift);
+            case PARAGRAPH_DOWN:
+                return moveCursor(ic, nextParagraph(t, hasSelection ? e : selEnd), selStart, shift);
             default:
                 break;
         }
@@ -282,10 +363,20 @@ final class ReadlineKeys {
                 case KILL_TO_END:
                     from = selStart;
                     to = lineEnd(t, selStart);
+                    if (to <= from && to < len && t.charAt(to) == '\n') {
+                        // 已经在行尾（空行也是行尾）：kill-line 这时删换行本身，
+                        // 空行上就是把这个空行去掉、把下一行提上来
+                        to = to + 1;
+                    }
                     break;
                 case KILL_TO_START:
                     from = lineStart(t, selStart);
                     to = selStart;
+                    if (from >= to && from > 0 && t.charAt(from - 1) == '\n') {
+                        // 已经在行首（空行也是行首）：backward-kill-line 这时删前一行
+                        // 的换行本身，把当前行并到上一行末尾
+                        from = from - 1;
+                    }
                     break;
                 case KILL_WORD_BACK:
                     from = prevBoundary(ime, t, selStart);
@@ -314,6 +405,15 @@ final class ReadlineKeys {
         }
         sYankIndex = -1;
         return replaceRange(ic, from, to, "");
+    }
+
+    /** 往 kill ring 里压一条（下标 0 最新），并把 yank 循环链断开 */
+    private static void pushKill(String text) {
+        sKillRing.add(0, text);
+        if (sKillRing.size() > KILL_RING_MAX) {
+            sKillRing.remove(sKillRing.size() - 1);
+        }
+        sYankIndex = -1;
     }
 
     /** 移动光标；带 Shift 时锚点留在原地，形成或延长选区 */
@@ -537,6 +637,96 @@ final class ReadlineKeys {
             i++;
         }
         return i;
+    }
+
+    /** 行首在 lineStart 处的这一行是否为空行（整行只有空白） */
+    private static boolean isBlankLine(CharSequence t, int ls) {
+        int le = lineEnd(t, ls);
+        for (int i = ls; i < le; i++) {
+            if (!Character.isWhitespace(t.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 下一行的行首；已是最后一行则返回文末 */
+    private static int nextLineStart(CharSequence t, int ls) {
+        int n = t.length();
+        int le = lineEnd(t, ls);
+        return le < n ? le + 1 : n;
+    }
+
+    /** 上一行的行首；已在第一行返回 -1 */
+    private static int prevLineStart(CharSequence t, int ls) {
+        return ls <= 0 ? -1 : lineStart(t, ls - 1);
+    }
+
+    /** 从 ls 这一行向上找到本段第一行的行首（段 = 连续的非空行） */
+    private static int paragraphStart(CharSequence t, int ls) {
+        int cur = ls;
+        while (true) {
+            int prev = prevLineStart(t, cur);
+            if (prev < 0 || isBlankLine(t, prev)) {
+                return cur;
+            }
+            cur = prev;
+        }
+    }
+
+    /**
+     * Alt+N：下一段开头。
+     * 段中按一次走到本段之后的第一个非空行行首；已在最后一段则停在文末。
+     */
+    private static int nextParagraph(CharSequence t, int pos) {
+        int n = t.length();
+        int ls = lineStart(t, clamp(pos, 0, n));
+        int cur = ls;
+        // 先走完当前这段的非空行
+        while (!isBlankLine(t, cur)) {
+            int next = nextLineStart(t, cur);
+            if (next >= n) {
+                return n;
+            }
+            cur = next;
+        }
+        // 再跳过空行，落在下一段第一行
+        while (cur < n && isBlankLine(t, cur)) {
+            int next = nextLineStart(t, cur);
+            if (next >= n) {
+                return n;
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
+    /**
+     * Alt+P：本段开头。
+     * 已在段首（或所在行是空行）时跳到上一段开头；没有上一段则回到文首。
+     */
+    private static int prevParagraph(CharSequence t, int pos) {
+        int i = clamp(pos, 0, t.length());
+        int ls = lineStart(t, i);
+        if (!isBlankLine(t, ls)) {
+            int ps = paragraphStart(t, ls);
+            if (i > ps) {
+                return ps;
+            }
+        }
+        // 已经在段首或空行上：向上越过空行，取上一段的首
+        int cur = ls;
+        while (true) {
+            int prev = prevLineStart(t, cur);
+            if (prev < 0) {
+                return 0;
+            }
+            if (isBlankLine(t, prev)) {
+                cur = prev;
+                continue;
+            }
+            return paragraphStart(t, prev);
+        }
     }
 
     /** 上一个词的起点：先跳过空白，再把一整段字母数字退完；标点和汉字按单字处理 */

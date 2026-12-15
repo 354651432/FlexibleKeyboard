@@ -1214,15 +1214,6 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         // 这条组合键的 shift 判定要用「兜底校正之前」的状态，否则 Shift+Backspace 永远不生效。
         boolean shiftComboForDel = (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL)
                 && (mHwShiftDown || event.isShiftPressed());
-        // 兜底校正：蓝牙栈 / 部分 ROM 会吞掉 shift 的抬起事件，导致键面一直停在大写。
-        // 任何一个非 shift 按键的事件里，只要 meta 里没有 shift，就把状态收回来。
-        // 带 Ctrl/Alt/Meta 的组合键不走这条校正：注入式组合键（如 Ctrl+Shift+A）的事件里往往不带
-        // shift meta，提前收回来会让 Shift 修饰彻底失效。
-        if (mHwShiftDown && !event.isShiftPressed()
-                && !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed()) {
-            mHwShiftDown = false;
-            refreshAllBars();
-        }
         if (keyCode == KeyEvent.KEYCODE_ALT_LEFT || keyCode == KeyEvent.KEYCODE_ALT_RIGHT) {
             mHwAltDown = true;
             return super.onKeyDown(keyCode, event);
@@ -1230,6 +1221,16 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
             mHwCtrlDown = true;
             return super.onKeyDown(keyCode, event);
+        }
+        // 兜底校正：蓝牙栈 / 部分 ROM 会吞掉 shift 的抬起事件，导致键面一直停在大写。
+        // 任何一个非修饰键的事件里，只要 meta 里没有任何修饰符，就把 shift 状态收回来。
+        // 按住 Ctrl / Alt 期间不校正：组合键（Shift+Alt+N、Ctrl+Shift+A 等）的事件里常常不带
+        // shift meta，提前收回来会让 Shift 修饰彻底失效。
+        if (mHwShiftDown && !event.isShiftPressed() && !event.isCtrlPressed()
+                && !event.isAltPressed() && !event.isMetaPressed()
+                && !mHwAltDown && !mHwCtrlDown) {
+            mHwShiftDown = false;
+            refreshAllBars();
         }
 
         boolean shiftPressed = shiftComboForDel || mHwShiftDown || event.isShiftPressed();
@@ -1247,7 +1248,9 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (ctrlPressed) {
             // readline（bash）习惯的光标移动：Ctrl+A/E/F/B、Ctrl+←/→，带 Shift 做选择。
             // 只对已上屏的文字生效，完全不参与拼音编码状态。
-            if (ReadlineKeys.handle(this, keyCode, event, true, false, shiftPressed)) {
+            // Ctrl+Alt（Emacs 的 M-C-*）另有一组 sexp 级操作，所以这里要把 Alt 状态一起传下去。
+            if (ReadlineKeys.handle(this, keyCode, event, true,
+                    altOrMeta || mHwAltDown, shiftPressed)) {
                 swallow(keyCode);
                 return true;
             }
@@ -2570,8 +2573,13 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
         CharSequence after = ic.getTextAfterCursor(1, 0);
         boolean nextIsClose = after != null && after.length() == 1 && after.charAt(0) == close;
+        // 光标前一个字符就是同一种左半边（形如 "(|)"）说明要往里再套一层，
+        // 这时不能只跳过后面的右半边，否则永远打不出嵌套的括号
+        CharSequence before = ic.getTextBeforeCursor(1, 0);
+        boolean prevIsSameOpen = open != 0 && before != null && before.length() == 1
+                && before.charAt(0) == open;
 
-        if (nextIsClose) {
+        if (nextIsClose && !prevIsSameOpen) {
             // 后面已经是右半边了：只挪光标，不产生新字符
             sendArrowKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT);
         } else if (open == 0) {
