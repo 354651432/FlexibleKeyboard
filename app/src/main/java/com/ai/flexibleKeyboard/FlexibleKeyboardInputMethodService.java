@@ -853,6 +853,16 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         mCursorScreenBottomY = pts[3];
         mHasValidCursorAnchor = true;
 
+        // 移动类命令执行后，锚点会回调一次新位置：把「旧 → 新」这段画成拖尾光点
+        if (mCursorMoveMarked) {
+            mCursorMoveMarked = false;
+            float dx = mCursorScreenX - mMarkCursorX;
+            float dy = mCursorScreenBottomY - mMarkCursorY;
+            if (dx * dx + dy * dy >= (float) dp(3) * dp(3)) {
+                spawnCursorGlide(mMarkCursorX, mMarkCursorY, mCursorScreenX, mCursorScreenBottomY);
+            }
+        }
+
         if (!mAllCandidates.isEmpty() && mFollowCursorEnabled) {
             if (!wasPopupActive) {
                 mCursorPopupActive = true;
@@ -1004,21 +1014,28 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
 
     private PopupWindow mParticlePopup;
     private ParticleBurstView mParticleView;
+    /** 光标移动动效：动之前记下旧坐标，锚点回调时把「旧 → 新」这段画成拖尾光点 */
+    private boolean mCursorMoveMarked = false;
+    private float mMarkCursorX = 0f;
+    private float mMarkCursorY = 0f;
 
-    /**
-     * 在光标的底部喷一簇火花。窗口不可触摸、不抢焦点，粒子散尽后自动收起，
-     * 所以即使一直留在光标旁也不会影响输入。
-     */
-    void spawnCursorParticles() {
+    /** 记下这次操作的起点光标（只对「移动类」命令调用，打字不触发动效） */
+    void markCursorMove() {
         if (!mCursorParticles || !mHasValidCursorAnchor) {
+            mCursorMoveMarked = false;
             return;
         }
+        mMarkCursorX = mCursorScreenX;
+        mMarkCursorY = mCursorScreenBottomY;
+        mCursorMoveMarked = true;
+    }
+
+    /** 粒子层窗口：跟着某块屏幕矩形走，不可触摸、不抢焦点，粒子散尽后自动收起 */
+    private void showParticleOverlay(int left, int top, int w, int h) {
         View anchor = getActivePopupAnchorView();
         if (anchor == null || anchor.getWindowToken() == null || !anchor.isAttachedToWindow()) {
             return;
         }
-        int w = dp(320);
-        int h = dp(240);
         if (mParticlePopup == null) {
             mParticleView = new ParticleBurstView(this);
             mParticleView.setOnSettled(this::dismissParticlePopup);
@@ -1033,18 +1050,62 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                 mParticlePopup.setIsLaidOutInScreen(true);
             }
         }
+        if (!mParticlePopup.isShowing()) {
+            mParticlePopup.setWidth(w);
+            mParticlePopup.setHeight(h);
+            mParticlePopup.showAtLocation(anchor, Gravity.TOP | Gravity.START, left, top);
+        } else {
+            mParticlePopup.update(left, top, w, h);
+        }
+    }
+
+    /**
+     * 光标从一个位置跳到另一个位置时，画一个从旧位置滑到新位置的拖尾光点，
+     * 让人能看清光标「飞」到哪里去了（Ctrl+A/E、按段移动、滑动移光标这些都走这里）。
+     */
+    void spawnCursorGlide(float fromX, float fromY, float toX, float toY) {
+        if (!mCursorParticles) {
+            return;
+        }
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int pad = dp(26);
+        int left = (int) Math.floor(Math.min(fromX, toX)) - pad;
+        int top = (int) Math.floor(Math.min(fromY, toY)) - pad;
+        int right = (int) Math.ceil(Math.max(fromX, toX)) + pad;
+        int bottom = (int) Math.ceil(Math.max(fromY, toY)) + pad;
+        int w = Math.max(dp(320), right - left);
+        int h = Math.max(dp(240), bottom - top);
+        // 起点尽量贴着两点之间，再夹回屏幕内（Windows/系统会给窗口位置做钳制）
+        int x = Math.min(left, Math.max(0, dm.widthPixels - w));
+        int y = Math.min(top, Math.max(0, dm.heightPixels - h));
+        x = Math.max(0, x);
+        y = Math.max(0, y);
+        showParticleOverlay(x, y, w, h);
+        if (mParticleView == null) {
+            return;
+        }
+        mParticleView.glide(fromX - x, fromY - y, toX - x, toY - y);
+    }
+
+    /**
+     * 在光标的底部喷一簇火花。窗口不可触摸、不抢焦点，粒子散尽后自动收起，
+     * 所以即使一直留在光标旁也不会影响输入。
+     */
+    void spawnCursorParticles() {
+        if (!mCursorParticles || !mHasValidCursorAnchor) {
+            return;
+        }
+        int w = dp(320);
+        int h = dp(240);
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int x = Math.round(mCursorScreenX) - w / 2;
         int y = Math.round(mCursorScreenBottomY) - h + dp(16);
         x = Math.max(0, Math.min(x, Math.max(0, dm.widthPixels - w)));
         y = Math.max(0, Math.min(y, Math.max(0, dm.heightPixels - h)));
 
-        if (!mParticlePopup.isShowing()) {
-            mParticlePopup.setWidth(w);
-            mParticlePopup.setHeight(h);
-            mParticlePopup.showAtLocation(anchor, Gravity.TOP | Gravity.START, x, y);
-        } else {
-            mParticlePopup.update(x, y, w, h);
+        showParticleOverlay(x, y, w, h);
+        if (mParticleView == null) {
+            return;
         }
         // 喷发点按「光标在窗口内的真实相对位置」算：
         // 窗口贴屏幕边时会被系统夹回屏内，此时光标相对窗口已经偏了，
@@ -1249,11 +1310,14 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             // readline（bash）习惯的光标移动：Ctrl+A/E/F/B、Ctrl+←/→，带 Shift 做选择。
             // 只对已上屏的文字生效，完全不参与拼音编码状态。
             // Ctrl+Alt（Emacs 的 M-C-*）另有一组 sexp 级操作，所以这里要把 Alt 状态一起传下去。
+            markCursorMove();
             if (ReadlineKeys.handle(this, keyCode, event, true,
                     altOrMeta || mHwAltDown, shiftPressed)) {
                 swallow(keyCode);
                 return true;
             }
+            // 没走 readline（Ctrl+. / Ctrl+, / Ctrl+空格等）：这次不算光标移动，别让下一次锚点回调误触发拖尾
+            mCursorMoveMarked = false;
             if (keyCode == KeyEvent.KEYCODE_PERIOD) {
                 // 中文：全角/半角标点切换；英文：切换「补全」开关
                 if (mIsChineseMode) {
@@ -1318,10 +1382,12 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         }
         if (altOrMeta || mHwAltDown) {
             // readline 的 Alt+F / Alt+B（词级左右移动），带 Shift 做选择
+            markCursorMove();
             if (ReadlineKeys.handle(this, keyCode, event, false, true, shiftPressed)) {
                 swallow(keyCode);
                 return true;
             }
+            mCursorMoveMarked = false;
             // Alt+Backspace 同样不删词库里的词，只做普通退格（与拼音一致）
             if (keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL) {
                 if (mHwAltCodeBuf.length() > 0) {
@@ -2656,6 +2722,8 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
                     | KeyEvent.META_SHIFT_LEFT_ON | KeyEvent.META_SHIFT_RIGHT_ON);
         }
         int meta = extend ? KeyEvent.META_SHIFT_ON : 0;
+        // 方向键类的光标移动：动之前记下起点，锚点回调时画一次拖尾光点
+        markCursorMove();
         long now = android.os.SystemClock.uptimeMillis();
         ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, meta));
         ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, meta));

@@ -251,7 +251,26 @@ final class ReadlineKeys {
                                  int action, boolean shift) {
         // 上下移动交给编辑器自己处理（列位置、换行测量都由它算），这里只转发一个方向键
         if (action == LINE_UP || action == LINE_DOWN) {
-            return sendVertical(ic, action == LINE_DOWN, shift);
+            boolean down = action == LINE_DOWN;
+            // 已经在首行 / 末行时不要再把方向键递给编辑器：
+            // 那会让焦点跳出当前输入框（TextView 会把 DPAD_DOWN 当 focus 导航），
+            // 光标也就跟着离开正在编辑的地方。这里直接吃掉按键。
+            ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+            if (et != null && et.text != null) {
+                CharSequence t = et.text;
+                int len = t.length();
+                int pos = clamp(et.selectionStart, 0, len);
+                if (down) {
+                    if (indexOfNewline(t, pos) < 0) {
+                        return true;          // 已经在最后一行
+                    }
+                } else {
+                    if (lastNewlineBefore(t, pos) < 0) {
+                        return true;          // 已经在第一行
+                    }
+                }
+            }
+            return sendVertical(ic, down, shift);
         }
         // 撤销：优先用编辑器的 undo 通道（菜单动作），编辑器不认再退一步发 Ctrl+Z
         if (action == UNDO) {
@@ -467,6 +486,26 @@ final class ReadlineKeys {
         ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta));
         ic.sendKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, code, 0, meta));
         return true;
+    }
+
+    /** pos 之后（含 pos）第一个换行符的下标，没有返回 -1 */
+    private static int indexOfNewline(CharSequence t, int pos) {
+        for (int i = Math.max(0, pos); i < t.length(); i++) {
+            if (t.charAt(i) == '\n') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** pos 之前最近一个换行符的下标，没有（说明在第一行）返回 -1 */
+    private static int lastNewlineBefore(CharSequence t, int pos) {
+        for (int i = Math.min(pos, t.length()) - 1; i >= 0; i--) {
+            if (t.charAt(i) == '\n') {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /**

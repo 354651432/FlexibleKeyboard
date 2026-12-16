@@ -53,6 +53,13 @@ final class ParticleBurstView extends View {
     /** 粒子散尽后回调一次，让外层的窗口收起来 */
     private Runnable mOnSettled;
 
+    // ---- 光标移动动效：光点从旧位置滑到新位置，带一段渐隐拖尾 ----
+    private boolean mGlideActive = false;
+    private long mGlideStartMs = 0L;
+    private float mGlideFromX, mGlideFromY, mGlideToX, mGlideToY;
+    /** 滑行时长：太长会显得拖沓，0.16s 刚好「看得见又不挡事」 */
+    private static final float GLIDE_SEC = 0.16f;
+
     ParticleBurstView(Context ctx) {
         super(ctx);
         mDensity = getResources().getDisplayMetrics().density;
@@ -116,7 +123,23 @@ final class ParticleBurstView extends View {
     }
 
     boolean isAlive() {
-        return !mParticles.isEmpty();
+        return !mParticles.isEmpty() || mGlideActive;
+    }
+
+    /**
+     * 光标从 (fx, fy) 移到 (tx, ty)：画一颗光点沿着这条线滑过去，
+     * 后面拖一条渐隐的尾巴，到达终点时再喷一小簇火花。
+     * 坐标都是 View 内坐标。
+     */
+    void glide(float fx, float fy, float tx, float ty) {
+        mGlideFromX = fx;
+        mGlideFromY = fy;
+        mGlideToX = tx;
+        mGlideToY = ty;
+        mGlideActive = true;
+        mGlideStartMs = 0L;
+        mLastFrameMs = 0L;
+        postInvalidateOnAnimation();
     }
 
     @Override
@@ -178,7 +201,11 @@ final class ParticleBurstView extends View {
         mPaint.setXfermode(null);
         mGlowPaint.setXfermode(null);
 
-        if (!mParticles.isEmpty()) {
+        if (mGlideActive) {
+            drawGlide(canvas, now);
+        }
+
+        if (!mParticles.isEmpty() || mGlideActive) {
             postInvalidateOnAnimation();
         } else {
             mLastFrameMs = 0L;
@@ -191,5 +218,66 @@ final class ParticleBurstView extends View {
 
     private float dp(float v) {
         return v * mDensity;
+    }
+
+    /**
+     * 画拖尾光点：头沿着 from→to 缓出滑动，尾巴是头后面一串逐渐变小变淡的点。
+     * 到达终点后转成一次小喷发，视觉上「落点有火花」。
+     */
+    private void drawGlide(Canvas canvas, long now) {
+        if (mGlideStartMs == 0L) {
+            mGlideStartMs = now;
+        }
+        float t = (now - mGlideStartMs) / 1000f / GLIDE_SEC;
+        if (t < 0f) {
+            t = 0f;
+        }
+        if (t > 1f) {
+            t = 1f;
+        }
+        // 缓出：起步快、临近终点减速，看起来像「落」在光标上
+        float e = 1f - (1f - t) * (1f - t) * (1f - t);
+        float hx = mGlideFromX + (mGlideToX - mGlideFromX) * e;
+        float hy = mGlideFromY + (mGlideToY - mGlideFromY) * e;
+
+        mPaint.setXfermode(mAddMode);
+        mGlowPaint.setXfermode(mAddMode);
+
+        // 尾巴：沿「头 → 起点」方向取样，越靠后越淡越小
+        int tail = 9;
+        for (int i = tail; i >= 1; i--) {
+            float k = i / (float) tail;                 // 1 = 起点方向最远
+            float back = 1f - k;                        // 靠近头的比例
+            float px = hx + (mGlideFromX - hx) * k * 0.55f;
+            float py = hy + (mGlideFromY - hy) * k * 0.55f;
+            int alpha = (int) (150f * (1f - k) * (1f - k));
+            if (alpha <= 3) {
+                continue;
+            }
+            mGlowPaint.setShader(glowShader(0xFFFFB300));
+            mGlowPaint.setAlpha((int) (alpha * 0.45f));
+            canvas.drawCircle(px, py, mGlowRadiusPx * (0.5f + 0.5f * back), mGlowPaint);
+            mPaint.setColor(blendWhite(0xFFFFC107, 0.35f + 0.4f * back));
+            mPaint.setAlpha(alpha);
+            canvas.drawCircle(px, py, dp(1.4f + 1.6f * back), mPaint);
+        }
+
+        // 头：一颗白热的小亮点 + 一团光晕
+        float headAlpha = t >= 1f ? 0.55f : 1f;
+        mGlowPaint.setShader(glowShader(0xFFFFE082));
+        mGlowPaint.setAlpha((int) (210f * headAlpha));
+        canvas.drawCircle(hx, hy, mGlowRadiusPx * 1.15f, mGlowPaint);
+        mPaint.setColor(0xFFFFFDF5);
+        mPaint.setAlpha((int) (235f * headAlpha));
+        canvas.drawCircle(hx, hy, dp(2.1f), mPaint);
+
+        mPaint.setXfermode(null);
+        mGlowPaint.setXfermode(null);
+
+        if (t >= 1f) {
+            mGlideActive = false;
+            // 落点喷一小簇，和「上屏火花」同一套粒子
+            burst(mGlideToX, mGlideToY, 10);
+        }
     }
 }
