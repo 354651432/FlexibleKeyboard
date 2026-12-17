@@ -55,6 +55,18 @@ final class SettingsDb extends SQLiteOpenHelper {
     static final String K_KEY_EFFECTS = "key_effects";
     /** 上屏时在光标处喷火花粒子 */
     static final String K_CURSOR_PARTICLES = "cursor_particles";
+    /** 光标移动动效（光标化雷）总开关 */
+    static final String K_GLIDE_FX = "glide_fx";
+    /** 化雷的纵向张开程度（百分比 0-130） */
+    static final String K_GLIDE_VERT = "glide_vert";
+    /** 化雷的整体强度（百分比 40-180） */
+    static final String K_GLIDE_AMP = "glide_amp";
+    /** 化雷总时长（毫秒，380-1400） */
+    static final String K_GLIDE_DUR = "glide_dur";
+    /** 化雷的电丝数量（4-16） */
+    static final String K_GLIDE_THREADS = "glide_threads";
+    /** 位移不超过这么多字符宽度时不播动效（0-8） */
+    static final String K_GLIDE_MIN_CHARS = "glide_min_chars";
     /** 外观：0=跟随系统 1=浅色 2=深色 */
     static final String K_DARK_MODE = "dark_mode";
     /** 快捷输入：日期格式（索引见 QuickInput.DATE_FORMATS） */
@@ -76,6 +88,13 @@ final class SettingsDb extends SQLiteOpenHelper {
         m.put(K_DEFAULT_CHINESE, "1");
         m.put(K_KEY_EFFECTS, "1");
         m.put(K_CURSOR_PARTICLES, "1");
+        // 光标移动动效：默认开启，纵向 55%，强度 100%，760ms，8 根电丝，2 字符以内不动
+        m.put(K_GLIDE_FX, "1");
+        m.put(K_GLIDE_VERT, "55");
+        m.put(K_GLIDE_AMP, "100");
+        m.put(K_GLIDE_DUR, "760");
+        m.put(K_GLIDE_THREADS, "8");
+        m.put(K_GLIDE_MIN_CHARS, "2");
         // 外观默认跟随系统夜间模式
         m.put(K_DARK_MODE, "0");
         // 默认中文日期格式 yyyy年M月d日；时间默认 24 小时制 HH:mm；星期默认 星期一

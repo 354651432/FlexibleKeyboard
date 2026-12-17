@@ -490,13 +490,15 @@ public class MainActivity extends Activity {
 
         // 输入法状态（默认值存 SQLite，App 里直接配）
         addSettingsCard(newSection(root, "输入状态", false));
+        // 光标移动动效（光标化雷）的全部参数
+        addGlideFxCard(newSection(root, "光标动效", false));
         // 用户自定义词 / 屏蔽词 的可视化编辑
         addWordsCard(newSection(root, "用户词库", false), false);
         addWordsCard(newSection(root, "屏蔽词", false), true);
         addQuickInputCard(newSection(root, "快捷输入", false));
 
         applySectionOrder(root, new String[]{
-                "服务状态", "输入状态", "词库", "用户词库", "屏蔽词", "输入测试",
+                "服务状态", "输入状态", "光标动效", "词库", "用户词库", "屏蔽词", "输入测试",
                 "键位与快捷键", "快捷输入"});
         buildNavItems();
         // 切换外观后重建：回到原来那一页
@@ -1079,6 +1081,77 @@ public class MainActivity extends Activity {
         addThemeRow(card);
 
         root.addView(card, cardLayoutParams());
+    }
+
+    /** 光标移动动效（光标化雷）：开关 + 全部可调参数 */
+    private void addGlideFxCard(LinearLayout root) {
+        LinearLayout card = createCard();
+        card.addView(createSectionTitle("光标化雷（光标移动时的动效）"));
+
+        TextView hint = new TextView(this);
+        hint.setText("光标从 A 跳到 B 时，A 处的竖条被抽成几缕电、朝移动方向流散消失，"
+                + "随后在 B 处倒放重现、重新凝聚成竖条。\n"
+                + "位移不超过「最小位移」设定的字符数时，完全不播动效，光标直接落位。");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setTextColor(COLOR_TEXT_MUTED);
+        hint.setPadding(0, actDp(4), 0, actDp(6));
+        card.addView(hint);
+
+        addToggleRow(card, SettingsDb.K_GLIDE_FX, "开关", "关", "开");
+        addNumberRow(card, SettingsDb.K_GLIDE_VERT, "纵向张开", 0, 130, 5, "%");
+        addNumberRow(card, SettingsDb.K_GLIDE_AMP, "强度", 40, 180, 10, "%");
+        addNumberRow(card, SettingsDb.K_GLIDE_DUR, "时长", 380, 1400, 60, " ms");
+        addNumberRow(card, SettingsDb.K_GLIDE_THREADS, "电丝数量", 4, 16, 1, " 根");
+        addNumberRow(card, SettingsDb.K_GLIDE_MIN_CHARS, "最小位移", 0, 8, 1, " 字");
+
+        root.addView(card, cardLayoutParams());
+    }
+
+    /** 一行数值：名称 + 「− 值 +」，点一下按档位增减，越界回到另一端 */
+    private void addNumberRow(LinearLayout card, final String key, String label,
+                              final int min, final int max, final int step, final String suffix) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, actDp(5), 0, actDp(5));
+
+        TextView name = new TextView(this);
+        name.setText(label);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        name.setTextColor(COLOR_TEXT_DARK);
+        row.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final int[] holder = {clampInt(stateDb().getInt(key), min, max)};
+        final TextView value = new TextView(this);
+        value.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        value.setTextColor(COLOR_TEXT_MUTED);
+        value.setMinWidth(actDp(62));
+        value.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        value.setPadding(0, 0, actDp(6), 0);
+        value.setText(holder[0] + suffix);
+
+        Button minus = createActionButton("−", COLOR_BORDER, COLOR_TEXT_DARK);
+        minus.setOnClickListener(v -> {
+            holder[0] = holder[0] - step < min ? max : holder[0] - step;
+            stateDb().set(key, String.valueOf(holder[0]));
+            value.setText(holder[0] + suffix);
+        });
+        Button plus = createActionButton("+", COLOR_BORDER, COLOR_TEXT_DARK);
+        plus.setOnClickListener(v -> {
+            holder[0] = holder[0] + step > max ? min : holder[0] + step;
+            stateDb().set(key, String.valueOf(holder[0]));
+            value.setText(holder[0] + suffix);
+        });
+        row.addView(minus, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(value);
+        row.addView(plus, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(row);
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return v < min ? min : (v > max ? max : v);
     }
 
     /** 一行开关：左边名称，右边按钮显示当值，点一下翻转并存库 */

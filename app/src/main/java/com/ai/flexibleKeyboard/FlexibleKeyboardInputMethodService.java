@@ -1068,7 +1068,15 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
             return;
         }
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        int pad = dp(26);
+        // 中文字宽按 18sp 估：位移不超过 minChars 个字宽就没必要播动效
+        float charW = dm.scaledDensity * 18f;
+        boolean glideOn = mSettings.getBool(SettingsDb.K_GLIDE_FX);
+        int minChars = mSettings.getInt(SettingsDb.K_GLIDE_MIN_CHARS);
+        float dist = (float) Math.hypot(toX - fromX, toY - fromY);
+        if (!glideOn || dist <= Math.max(0, minChars) * charW) {
+            return;
+        }
+        int pad = dp(56);
         int left = (int) Math.floor(Math.min(fromX, toX)) - pad;
         int top = (int) Math.floor(Math.min(fromY, toY)) - pad;
         int right = (int) Math.ceil(Math.max(fromX, toX)) + pad;
@@ -1084,6 +1092,13 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         if (mParticleView == null) {
             return;
         }
+        mParticleView.applyGlideSettings(glideOn,
+                mSettings.getInt(SettingsDb.K_GLIDE_VERT),
+                mSettings.getInt(SettingsDb.K_GLIDE_AMP),
+                mSettings.getInt(SettingsDb.K_GLIDE_DUR),
+                mSettings.getInt(SettingsDb.K_GLIDE_THREADS),
+                minChars,
+                charW);
         mParticleView.glide(fromX - x, fromY - y, toX - x, toY - y);
     }
 
@@ -1093,6 +1108,11 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
      */
     void spawnCursorParticles() {
         if (!mCursorParticles || !mHasValidCursorAnchor) {
+            return;
+        }
+        // 光标化雷正在播：这时窗口是按 A→B 整段拉大的，再塞一簇火花会把窗口尺寸缩回去，
+        // 屏幕上看就是光标「跳」了一下，所以这一下火花直接丢掉
+        if (mParticleView != null && mParticleView.isGlideRunning()) {
             return;
         }
         int w = dp(320);
@@ -2817,7 +2837,11 @@ public class FlexibleKeyboardInputMethodService extends InputMethodService {
         // 直接上屏（标点/空格/英文字符/Alt 码等）说明「连续单字」的串断了
         flushSingleStreak();
         // 粒子用「上屏前」的光标位置：commit 之后光标坐标要等应用回调才更新，会喷偏
-        spawnCursorParticles();
+        // 纯空白（空格/Tab）不算打字动作，喷火花只会让人觉得光标「跳」了一下
+        boolean blank = text == null || text.trim().isEmpty();
+        if (!blank) {
+            spawnCursorParticles();
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
             ic.commitText(text, 1);
